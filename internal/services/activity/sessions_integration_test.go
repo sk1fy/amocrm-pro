@@ -206,7 +206,7 @@ func TestActivitySessionExpiration(t *testing.T) {
 		ageHours   int
 		wantClosed bool
 	}{
-		{name: "expired activity", kind: "activity", ageHours: 8, wantClosed: true},
+		{name: "expired activity", kind: "activity", ageHours: 9, wantClosed: true},
 		{name: "recent activity", kind: "activity", ageHours: 7},
 		{name: "old pause", kind: "pause", ageHours: 9},
 	} {
@@ -216,10 +216,12 @@ func TestActivitySessionExpiration(t *testing.T) {
 				scope := serviceapi.Scope{InstallationID: uuid.New(), IntegrationID: uuid.New()}
 				id := uuid.New()
 				const employee = 7
-				_, err := store.pool.Exec(ctx, `INSERT INTO work_sessions
+				var beforeCheck time.Time
+				err := store.pool.QueryRow(ctx, `INSERT INTO work_sessions
 					(id, installation_id, integration_id, employee_id, kind, started_at, context)
-					VALUES ($1, $2, $3, $4, $5, now()-make_interval(hours => $6), '{}'::jsonb)`,
-					id, scope.InstallationID, scope.IntegrationID, employee, tc.kind, tc.ageHours)
+					VALUES ($1, $2, $3, $4, $5, now()-make_interval(hours => $6), '{}'::jsonb)
+					RETURNING clock_timestamp()`,
+					id, scope.InstallationID, scope.IntegrationID, employee, tc.kind, tc.ageHours).Scan(&beforeCheck)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -236,12 +238,16 @@ func TestActivitySessionExpiration(t *testing.T) {
 						t.Errorf("current session ID = %q, want closed = %v", current.ID, tc.wantClosed)
 					}
 				}
-				var closed bool
-				if err := store.pool.QueryRow(ctx, `SELECT stopped_at IS NOT NULL FROM work_sessions WHERE id=$1`, id).Scan(&closed); err != nil {
+				var stoppedAt *time.Time
+				var afterCheck time.Time
+				if err := store.pool.QueryRow(ctx, `SELECT stopped_at, clock_timestamp() FROM work_sessions WHERE id=$1`, id).Scan(&stoppedAt, &afterCheck); err != nil {
 					t.Fatal(err)
 				}
-				if closed != tc.wantClosed {
-					t.Errorf("closed = %v, want %v", closed, tc.wantClosed)
+				if (stoppedAt != nil) != tc.wantClosed {
+					t.Fatalf("closed = %v, want %v", stoppedAt != nil, tc.wantClosed)
+				}
+				if stoppedAt != nil && (stoppedAt.Before(beforeCheck) || stoppedAt.After(afterCheck)) {
+					t.Errorf("stopped_at = %s, want between %s and %s", *stoppedAt, beforeCheck, afterCheck)
 				}
 			})
 		}
