@@ -6,8 +6,9 @@ import (
 	"time"
 )
 
-// RunSessionMaintenance bounds each batch. The legacy watchdog closes only work
-// tasks after eight hours at the observation time; it never fabricates a duration.
+const expiredSessionPredicate = `kind IN ('work', 'activity') AND stopped_at IS NULL AND started_at<=now()-interval '8 hours'`
+
+// RunSessionMaintenance closes expired work and activity sessions at the time of the check.
 func (s *Postgres) RunSessionMaintenance(ctx context.Context) error {
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
@@ -28,7 +29,7 @@ func (s *Postgres) maintainSessions(ctx context.Context) error {
 	// A row lock serializes the close with starts/stops; the final predicate is
 	// rechecked after waiting so an already stopped interval is never rewritten.
 	_, err := s.pool.Exec(ctx, `WITH candidates AS (
- SELECT id FROM work_sessions WHERE kind='work' AND stopped_at IS NULL AND started_at<now()-interval '8 hours'
+ SELECT id FROM work_sessions WHERE `+expiredSessionPredicate+`
  ORDER BY started_at LIMIT 100 FOR UPDATE SKIP LOCKED
  ) UPDATE work_sessions SET stopped_at=greatest(started_at,now()) WHERE id IN(SELECT id FROM candidates) AND stopped_at IS NULL`)
 	if err != nil {

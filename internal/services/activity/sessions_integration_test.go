@@ -198,6 +198,56 @@ func TestSessionsLifecycleReplayConcurrencyAndIsolation(t *testing.T) {
 
 }
 
+func TestActivitySessionExpiration(t *testing.T) {
+	store := sessionTestStore(t)
+	for _, tc := range []struct {
+		name       string
+		kind       string
+		ageHours   int
+		wantClosed bool
+	}{
+		{name: "expired activity", kind: "activity", ageHours: 8, wantClosed: true},
+		{name: "recent activity", kind: "activity", ageHours: 7},
+		{name: "old pause", kind: "pause", ageHours: 9},
+	} {
+		for _, path := range []string{"maintenance", "current session"} {
+			t.Run(tc.name+"/"+path, func(t *testing.T) {
+				ctx := t.Context()
+				scope := serviceapi.Scope{InstallationID: uuid.New(), IntegrationID: uuid.New()}
+				id := uuid.New()
+				const employee = 7
+				_, err := store.pool.Exec(ctx, `INSERT INTO work_sessions
+					(id, installation_id, integration_id, employee_id, kind, started_at, context)
+					VALUES ($1, $2, $3, $4, $5, now()-make_interval(hours => $6), '{}'::jsonb)`,
+					id, scope.InstallationID, scope.IntegrationID, employee, tc.kind, tc.ageHours)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if path == "maintenance" {
+					if err := store.maintainSessions(ctx); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					current, err := store.CurrentSession(ctx, scope, employee)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if (current.ID == "") != tc.wantClosed {
+						t.Errorf("current session ID = %q, want closed = %v", current.ID, tc.wantClosed)
+					}
+				}
+				var closed bool
+				if err := store.pool.QueryRow(ctx, `SELECT stopped_at IS NOT NULL FROM work_sessions WHERE id=$1`, id).Scan(&closed); err != nil {
+					t.Fatal(err)
+				}
+				if closed != tc.wantClosed {
+					t.Errorf("closed = %v, want %v", closed, tc.wantClosed)
+				}
+			})
+		}
+	}
+}
+
 type taskStartGateway struct {
 	serviceapi.Gateway
 	serviceapi.EmployeeTasks
