@@ -38,16 +38,17 @@ const (
 type Code string
 
 const (
-	InvalidArgument   Code = "invalid_argument"
-	Unauthenticated   Code = "unauthenticated"
-	PermissionDenied  Code = "permission_denied"
-	NotFound          Code = "not_found"
-	Conflict          Code = "conflict"
-	Unavailable       Code = "unavailable"
-	DeadlineExceeded  Code = "deadline_exceeded"
-	ResourceExhausted Code = "resource_exhausted"
-	ReauthRequired    Code = "reauth_required"
-	Internal          Code = "internal"
+	InvalidArgument    Code = "invalid_argument"
+	Unauthenticated    Code = "unauthenticated"
+	PermissionDenied   Code = "permission_denied"
+	NotFound           Code = "not_found"
+	Conflict           Code = "conflict"
+	Unavailable        Code = "unavailable"
+	DeadlineExceeded   Code = "deadline_exceeded"
+	IncompleteResponse Code = "incomplete_response"
+	ResourceExhausted  Code = "resource_exhausted"
+	ReauthRequired     Code = "reauth_required"
+	Internal           Code = "internal"
 )
 
 type Error struct {

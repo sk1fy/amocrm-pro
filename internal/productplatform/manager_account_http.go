@@ -330,6 +330,10 @@ func (m managerHTTP) refreshAccount(w http.ResponseWriter, r *http.Request, env 
 		writeManagerError(w, http.StatusBadRequest, "validation_failed", env.RequestID, 0)
 		return
 	}
+	m.writeAccountRefresh(w, r, env, account, key, input)
+}
+
+func (m managerHTTP) writeAccountRefresh(w http.ResponseWriter, r *http.Request, env managerEnvelope, account, key uuid.UUID, input accountRefreshInput) {
 	body, err := m.store.refreshAccount(r.Context(), accountRefreshCommand{
 		ID: env.Command, Key: key, Account: account, Subject: env.Actor.Subject, Input: input,
 	}, m.accountGateway)

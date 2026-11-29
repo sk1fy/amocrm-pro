@@ -27,6 +27,7 @@ const (
 	refreshUsers         accountComponent = "users"
 	refreshAmoStart      accountComponent = "amostart"
 	refreshInstallations accountComponent = "installations"
+	refreshCalls         accountComponent = "calls"
 )
 
 func (c accountComponent) valid() bool {
@@ -166,10 +167,12 @@ func nullableSeed(scope sourceScope) *uuid.UUID {
 
 func joinAccountRefresh(ctx context.Context, tx pgx.Tx, account uuid.UUID, part accountComponent, scope sourceScope) (uuid.UUID, error) {
 	var current *uuid.UUID
+	var previousFailure *string
 	err := tx.QueryRow(ctx, `
-		SELECT j.id FROM platform_manager.account_refresh_slots s LEFT JOIN platform_jobs.jobs j
-			ON j.id=s.job_id AND j.status IN ('queued','running')
-		WHERE s.account_id=$1 AND s.component=$2`, account, part).Scan(&current)
+		SELECT CASE WHEN j.status IN ('queued','running') THEN j.id END,
+		       CASE WHEN j.status='dead' THEN j.failure_code END
+		FROM platform_manager.account_refresh_slots s LEFT JOIN platform_jobs.jobs j ON j.id=s.job_id
+		WHERE s.account_id=$1 AND s.component=$2`, account, part).Scan(&current, &previousFailure)
 	if err != nil {
 		return uuid.Nil, err
 	}
@@ -189,8 +192,9 @@ func joinAccountRefresh(ctx context.Context, tx pgx.Tx, account uuid.UUID, part 
 		UPDATE platform_manager.account_refresh_slots SET job_id=$3,
       next_check_at=date_bin(interval '1 day',statement_timestamp(),
         timestamptz '2000-01-01 00:00:00+00' + mod(abs(hashtext(account_id::text)::bigint),86400)*interval '1 second') + interval '1 day',
-			seed_installation_id=$4,seed_generation=$5,seed_authorization_sequence=$6
-		WHERE account_id=$1 AND component=$2`, account, part, id, installation, generation, sequence)
+			seed_installation_id=$4,seed_generation=$5,seed_authorization_sequence=$6,
+			result_code=CASE WHEN $2='calls' THEN COALESCE($7,result_code) ELSE result_code END
+		WHERE account_id=$1 AND component=$2`, account, part, id, installation, generation, sequence, previousFailure)
 	return id, err
 }
 

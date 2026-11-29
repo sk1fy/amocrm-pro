@@ -26,6 +26,8 @@ func (s *platformAccountObservationsServer) ObserveAccount(ctx context.Context, 
 		component = serviceapi.AccountObservationIdentity
 	case platformpb.AccountObservationComponent_ACCOUNT_OBSERVATION_COMPONENT_USERS:
 		component = serviceapi.AccountObservationUsers
+	case platformpb.AccountObservationComponent_ACCOUNT_OBSERVATION_COMPONENT_CALLS:
+		component = serviceapi.AccountObservationCalls
 	default:
 		return nil, serviceapi.Fail(serviceapi.InvalidArgument, "invalid account observation component")
 	}
@@ -52,6 +54,14 @@ func (s *platformAccountObservationsServer) ObserveAccount(ctx context.Context, 
 			})
 		}
 		response.Result = &platformpb.AccountObservation_Roster{Roster: roster}
+	case serviceapi.ObservedAccountCallReport:
+		report := &platformpb.AccountCallReport{TimeZone: observed.TimeZone, Months: make([]*platformpb.AccountCallMonth, 0, len(observed.Months))}
+		for _, month := range observed.Months {
+			report.Months = append(report.Months, &platformpb.AccountCallMonth{
+				From: month.From, Until: month.Until, CallsCount: &month.Count, CallsTimeSeconds: &month.Seconds,
+			})
+		}
+		response.Result = &platformpb.AccountObservation_CallReport{CallReport: report}
 	default:
 		return nil, serviceapi.Fail(serviceapi.Internal, "invalid account observation result")
 	}

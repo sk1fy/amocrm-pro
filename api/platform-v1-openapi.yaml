@@ -720,6 +720,49 @@ paths:
               - components
               - reason
       x-platform-grant: clients.write
+  /internal/platform/v1/managers/accounts/{id}/call-report:
+    get:
+      operationId: getAccountCallReport
+      x-platform-grant: clients.read
+      security: [{adminService: []}]
+      parameters:
+      - {$ref: '#/components/parameters/Actor'}
+      - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Последняя полная сводка и результат обновления.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AccountCallReport'}
+        '400': {$ref: '#/components/responses/Error400'}
+        '401': {$ref: '#/components/responses/Error401'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '404': {$ref: '#/components/responses/Error404'}
+        '503': {$ref: '#/components/responses/Error503'}
+  /internal/platform/v1/managers/accounts/{id}/call-report/refresh:
+    post:
+      operationId: requestAccountCallReport
+      x-platform-grant: clients.write
+      security: [{adminService: []}]
+      parameters:
+      - {$ref: '#/components/parameters/Actor'}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '202':
+          description: Принята ручная операция обновления отчёта.
+          headers:
+            Location:
+              schema: {type: string}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Operation'}
+        '400': {$ref: '#/components/responses/Error400'}
+        '401': {$ref: '#/components/responses/Error401'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '404': {$ref: '#/components/responses/Error404'}
+        '409': {$ref: '#/components/responses/Error409'}
+        '503': {$ref: '#/components/responses/Error503'}
   /internal/platform/v1/managers/accounts/{id}/license-history:
     get:
       operationId: getAccountLicenseHistory
@@ -1749,6 +1792,44 @@ components:
         Retry-After:
           schema: {type: string}
   schemas:
+    AccountCallReport:
+      type: object
+      additionalProperties: false
+      required: [state, source]
+      properties:
+        state: {type: string, enum: [unknown, fresh, stale, unavailable]}
+        source: {type: string, enum: [amocrm]}
+        error_code:
+          type: string
+          enum: [source_scope_changed, source_unavailable, source_payment_required, account_blocked,
+                 lease_expired, source_incomplete, source_permission_denied, source_rate_limited, source_timeout]
+        value:
+          type: object
+          additionalProperties: false
+          required: [time_zone, observed_at, months, average]
+          properties:
+            time_zone: {type: string, minLength: 1, maxLength: 128}
+            observed_at: {type: string, format: date-time}
+            months:
+              type: array
+              minItems: 3
+              maxItems: 3
+              items:
+                type: object
+                additionalProperties: false
+                required: [from, until, calls_count, calls_time_seconds]
+                properties:
+                  from: {type: string, format: date}
+                  until: {type: string, format: date}
+                  calls_count: {type: integer, format: int64, minimum: 0, maximum: 9007199254740991}
+                  calls_time_seconds: {type: integer, format: int64, minimum: 0, maximum: 9007199254740991}
+            average:
+              type: object
+              additionalProperties: false
+              required: [calls_count, display_minutes]
+              properties:
+                calls_count: {type: integer, format: int64, minimum: 0, maximum: 9007199254740991}
+                display_minutes: {type: integer, format: int64, minimum: 0, maximum: 9007199254740991}
     WidgetAccountLicenseHints:
       type: object
       additionalProperties: false

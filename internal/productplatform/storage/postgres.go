@@ -70,7 +70,7 @@ func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
 func CheckManager(ctx context.Context, pool *pgxpool.Pool) error {
 	if _, err := pool.Exec(ctx, `
 		SELECT a.account_id,p.version,p.partner_name,p.technical_classification_version,status_change.reason,
-		       accounts_snapshot.overview,c.product_id,c.resource_id,pt.version,pt.people,
+		       accounts_snapshot.overview,c.product_id,c.resource_id,pt.version,pt.people,calls.months,
                n.version,nr.version,t.version,ad.audit_date,term.entitlement_version,daily_check.payment_required_at,
 		       catalog.catalog_version,catalog.catalog_policy_version,catalog.tariff_version,revision.version,
 		       history.source_version,tariff.evidence,verified.rule,active.own_until,subscription.seats_warning,
@@ -79,6 +79,7 @@ func CheckManager(ctx context.Context, pool *pgxpool.Pool) error {
 		FROM platform_manager.visible_accounts a
 		CROSS JOIN platform_manager.account_read_sources readable
         CROSS JOIN platform_manager.account_refresh_slots daily_check
+        CROSS JOIN platform_manager.account_call_reports calls
         CROSS JOIN platform_manager.installation_directory installation
 		CROSS JOIN platform_manager.installation_contacts contact
 		CROSS JOIN platform_manager.installation_deals deal
@@ -113,6 +114,7 @@ func CheckManager(ctx context.Context, pool *pgxpool.Pool) error {
 	var allowed bool
 	err := pool.QueryRow(ctx, `
 		SELECT has_table_privilege('platform_manager.core_inventory','INSERT,DELETE')
+           AND has_table_privilege('platform_manager.account_call_reports','SELECT,INSERT,UPDATE')
            AND has_column_privilege('platform_manager.account_refresh_slots','attempted_at','UPDATE')
            AND has_column_privilege('platform_manager.account_refresh_slots','payment_required_at','UPDATE')
            AND has_table_privilege('platform_manager.account_tariff_fields','SELECT')
