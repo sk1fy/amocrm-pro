@@ -243,9 +243,7 @@ type sessionCursor struct {
 }
 
 func (s *Postgres) CurrentSession(ctx context.Context, scope serviceapi.Scope, employee int64) (serviceapi.WorkSession, error) {
-	// Match legacy watchdog: stale work tasks close at observation time after8h;
-	// activity/Imbox intervals are not silently capped.
-	if _, err := s.pool.Exec(ctx, `UPDATE work_sessions SET stopped_at=greatest(started_at,now()) WHERE installation_id=$1 AND integration_id=$2 AND employee_id=$3 AND kind='work' AND stopped_at IS NULL AND started_at<now()-interval '8 hours'`, scope.InstallationID, scope.IntegrationID, employee); err != nil {
+	if _, err := s.pool.Exec(ctx, `UPDATE work_sessions SET stopped_at=greatest(started_at,now()) WHERE installation_id=$1 AND integration_id=$2 AND employee_id=$3 AND `+expiredSessionPredicate, scope.InstallationID, scope.IntegrationID, employee); err != nil {
 		return serviceapi.WorkSession{}, err
 	}
 	current, err := scanSession(s.pool.QueryRow(ctx, sessionSelect+` WHERE installation_id=$1 AND integration_id=$2 AND employee_id=$3 AND stopped_at IS NULL`, scope.InstallationID, scope.IntegrationID, employee), time.Now().Unix())
