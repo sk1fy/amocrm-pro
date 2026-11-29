@@ -74,3 +74,4 @@ scope belongs in GitHub Issues.
 - [0061. Проверка установки при смене эпизода](0061-installation-review-continuity.md).
 - [0060. Две проверки лимита подписки](0060-subscription-seat-checks.md).
 - [0062. Тариф amoCRM из виджета](0062-widget-account-license.md).
+- [0063. Отчёт по звонкам](0063-manager-call-report.md).

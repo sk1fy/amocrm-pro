@@ -25,7 +25,8 @@ func (s *AccountObservationService) ObserveAccount(ctx context.Context, scope se
 	if scope.Account <= 0 || scope.Installation == uuid.Nil || scope.Integration == uuid.Nil ||
 		(scope.ObservationOnly && (scope.Generation != 0 || scope.AuthorizationSequence != 0)) || (!scope.ObservationOnly && scope.Generation <= 0) || scope.Generation > wire.MaxPosition ||
 		scope.AuthorizationSequence < scope.Generation || scope.AuthorizationSequence > wire.MaxPosition ||
-		(component != serviceapi.AccountObservationIdentity && component != serviceapi.AccountObservationUsers) {
+		(component != serviceapi.AccountObservationIdentity && component != serviceapi.AccountObservationUsers &&
+			(component != serviceapi.AccountObservationCalls || scope.ObservationOnly)) {
 		return serviceapi.AccountObservation{}, serviceapi.Fail(serviceapi.InvalidArgument, "invalid account observation scope or component")
 	}
 	before, err := s.checkAuthority(ctx, scope)
@@ -35,7 +36,8 @@ func (s *AccountObservationService) ObserveAccount(ctx context.Context, scope se
 	observedAt := time.Now().UTC()
 	var result serviceapi.AccountObservationResult
 	var providerErr error
-	if component == serviceapi.AccountObservationIdentity {
+	switch component {
+	case serviceapi.AccountObservationIdentity:
 		var identity serviceapi.ObservedAccountIdentity
 		identity, providerErr = s.crm.ObserveAccountIdentity(ctx, scope.Installation, scope.Account, before.domain)
 		if providerErr == nil {
@@ -49,10 +51,12 @@ func (s *AccountObservationService) ObserveAccount(ctx context.Context, scope se
 			cancel()
 		}
 		result = identity
-	} else {
+	case serviceapi.AccountObservationUsers:
 		var users serviceapi.ObservedCRMUserRoster
 		users, providerErr = s.crm.ObserveCRMUsers(ctx, scope.Installation)
 		result = users
+	case serviceapi.AccountObservationCalls:
+		result, providerErr = s.crm.ObserveCallReport(ctx, scope.Installation, scope.Account, before.domain, observedAt)
 	}
 	if ctx.Err() != nil {
 		return serviceapi.AccountObservation{}, ctx.Err()
@@ -66,6 +70,19 @@ func (s *AccountObservationService) ObserveAccount(ctx context.Context, scope se
 	}
 	if component == serviceapi.AccountObservationIdentity && errors.Is(providerErr, amocrm.ErrAccountIdentityPaymentRequired) {
 		return serviceapi.AccountObservation{ObservedAt: observedAt, Result: serviceapi.ObservedAccountPaymentRequired{}}, nil
+	}
+	if component == serviceapi.AccountObservationCalls && providerErr != nil {
+		var upstream *amocrm.APIError
+		if errors.Is(providerErr, amocrm.ErrAccountIdentityPaymentRequired) ||
+			(errors.As(providerErr, &upstream) && upstream.Kind == amocrm.ErrorPayment) {
+			return serviceapi.AccountObservation{ObservedAt: observedAt, Result: serviceapi.ObservedAccountPaymentRequired{}}, nil
+		}
+		if errors.Is(providerErr, amocrm.ErrIncompleteResponse) || errors.Is(providerErr, amocrm.ErrResponseTooLarge) {
+			return serviceapi.AccountObservation{}, serviceapi.Fail(serviceapi.IncompleteResponse, "amoCRM call analytics incomplete")
+		}
+		if upstream != nil && (upstream.Kind == amocrm.ErrorUnauthorized || upstream.Kind == amocrm.ErrorForbidden) {
+			return serviceapi.AccountObservation{}, serviceapi.Fail(serviceapi.ReauthRequired, "amoCRM call analytics access denied")
+		}
 	}
 	if providerErr != nil {
 		return serviceapi.AccountObservation{}, observationProviderError(providerErr)

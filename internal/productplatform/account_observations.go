@@ -15,6 +15,7 @@ import (
 
 	"github.com/sk1fy/amocrm-pro/internal/productplatform/amostart"
 	"github.com/sk1fy/amocrm-pro/internal/productplatform/queue"
+	"github.com/sk1fy/amocrm-pro/internal/serviceapi"
 	"github.com/sk1fy/amocrm-pro/internal/servicerpc/platformpb"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
@@ -100,11 +101,13 @@ type accountObservation struct {
 	Roster          []accountCRMUser
 	Active          int
 	PaymentRequired bool
+	CallReport      *accountCallReportSnapshot
 }
 
 func (o *AccountObserver) RefreshJob(ctx context.Context, job queue.Job) queue.Completion {
 	var p accountRefreshPayload
-	if json.Unmarshal(job.Payload, &p) != nil || p.Account == uuid.Nil || (!p.Component.valid() && p.Component != refreshInstallations) {
+	if json.Unmarshal(job.Payload, &p) != nil || p.Account == uuid.Nil ||
+		(!p.Component.valid() && p.Component != refreshInstallations && p.Component != refreshCalls) {
 		return queue.Completion{Outcome: queue.Outcome{FailureCode: "invalid_refresh_job"}}
 	}
 	var scope sourceScope
@@ -172,6 +175,9 @@ func (o *AccountObserver) readAccountComponent(ctx context.Context, p accountRef
 			return scope, observation, queue.Outcome{FailureCode: accountSourceUnavailable, Retry: true}
 		}
 		scope = next
+		if p.Component == refreshCalls && scope.ObservationOnly {
+			continue
+		}
 		observation, outcome = observeAccount(ctx, o.gateway, scope, p.Component)
 		if outcome.FailureCode != "source_permission_denied" && outcome.FailureCode != accountSourceChanged {
 			return scope, observation, outcome
@@ -197,6 +203,8 @@ func observeAccount(ctx context.Context, gateway platformpb.CoreAccountObservati
 	component := platformpb.AccountObservationComponent_ACCOUNT_OBSERVATION_COMPONENT_LICENSE
 	if part == refreshUsers {
 		component = platformpb.AccountObservationComponent_ACCOUNT_OBSERVATION_COMPONENT_USERS
+	} else if part == refreshCalls {
+		component = platformpb.AccountObservationComponent_ACCOUNT_OBSERVATION_COMPONENT_CALLS
 	}
 	response, err := gateway.ObserveAccount(ctx, &platformpb.ObserveAccountRequest{
 		ObservationOnly: scope.ObservationOnly, AmoAccountId: scope.AmoAccount, CoreInstallationId: scope.Installation.String(), IntegrationId: scope.Integration.String(),
@@ -234,6 +242,8 @@ func accountGatewayOutcome(err error) queue.Outcome {
 		return outcome
 	case codes.DeadlineExceeded:
 		return queue.Outcome{FailureCode: "source_timeout", Retry: true}
+	case codes.DataLoss:
+		return queue.Outcome{FailureCode: "source_incomplete", Retry: true}
 	default:
 		if errors.Is(err, context.DeadlineExceeded) {
 			return queue.Outcome{FailureCode: "source_timeout", Retry: true}
@@ -252,6 +262,29 @@ func decodeAccountObservation(response *platformpb.AccountObservation, part acco
 		return accountObservation{}, false
 	}
 	out := accountObservation{At: at}
+	if part == refreshCalls {
+		if response.GetPaymentRequired() != nil {
+			out.PaymentRequired = true
+			return out, true
+		}
+		report := response.GetCallReport()
+		months, err := serviceapi.CallReportMonths(at, report.GetTimeZone())
+		if err != nil || len(report.GetMonths()) != len(months) {
+			return out, false
+		}
+		out.CallReport = &accountCallReportSnapshot{TimeZone: report.GetTimeZone()}
+		for index, observed := range report.GetMonths() {
+			if observed == nil || observed.From != months[index].From || observed.Until != months[index].Until ||
+				observed.CallsCount == nil || observed.CallsTimeSeconds == nil ||
+				!serviceapi.ValidCallReportTotal(*observed.CallsCount, *observed.CallsTimeSeconds) {
+				return out, false
+			}
+			out.CallReport.Months[index] = accountCallMonth{
+				From: observed.From, Until: observed.Until, Count: *observed.CallsCount, Seconds: *observed.CallsTimeSeconds,
+			}
+		}
+		return out, true
+	}
 	if part == refreshLicense {
 		if response.GetPaymentRequired() != nil {
 			out.PaymentRequired = true
@@ -357,6 +390,9 @@ func publishAccountObservation(ctx context.Context, tx pgx.Tx, p accountRefreshP
 			return outcome, err
 		}
 		return outcome, nil
+	}
+	if p.Component == refreshCalls {
+		return publishCallReport(ctx, tx, p.Account, obs)
 	}
 	if p.Component == refreshUsers {
 		_, err := tx.Exec(ctx, `

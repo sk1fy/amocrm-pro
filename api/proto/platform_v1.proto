@@ -45,6 +45,7 @@ enum AccountObservationComponent {
   ACCOUNT_OBSERVATION_COMPONENT_UNSPECIFIED = 0;
   ACCOUNT_OBSERVATION_COMPONENT_LICENSE = 1;
   ACCOUNT_OBSERVATION_COMPONENT_USERS = 2;
+  ACCOUNT_OBSERVATION_COMPONENT_CALLS = 3;
 }
 
 message ObserveAccountRequest {
@@ -63,11 +64,24 @@ message AccountObservation {
     AccountIdentity identity = 2;
     CRMUserRoster roster = 3;
     AccountPaymentRequired payment_required = 4;
+    AccountCallReport call_report = 5;
   }
 }
 
 // The authorized account identity endpoint replied with HTTP 402.
 message AccountPaymentRequired {}
+
+message AccountCallReport {
+  string time_zone = 1;
+  repeated AccountCallMonth months = 2;
+}
+
+message AccountCallMonth {
+  string from = 1;
+  string until = 2;
+  optional int64 calls_count = 3;
+  optional int64 calls_time_seconds = 4;
+}
 
 message AccountIdentity {
   string current_domain = 1;

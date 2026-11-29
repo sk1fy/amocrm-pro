@@ -107,7 +107,7 @@ const accountSummaryJSON = `jsonb_build_object(
         'component', CASE s.component WHEN 'license' THEN 'identity' ELSE s.component END,
         'attempted_at',s.attempted_at,'succeeded_at',COALESCE(s.succeeded_at,CASE s.component WHEN 'users' THEN u.observed_at WHEN 'license' THEN i.observed_at END),
         'next_check_at',s.next_check_at,'reason',s.result_code)) ORDER BY s.component)
-        FROM platform_manager.account_refresh_slots s WHERE s.account_id=a.account_id AND s.component<>'amostart'),'[]'::jsonb),
+        FROM platform_manager.account_refresh_slots s WHERE s.account_id=a.account_id AND s.component IN ('installations','license','users')),'[]'::jsonb),
     'active_products_count',a.active_products_count,'license',` + licenseObservation + `,
 	'active_users',jsonb_strip_nulls(jsonb_build_object('value',u.active_count,` + rosterObservationFields + `)))`
 

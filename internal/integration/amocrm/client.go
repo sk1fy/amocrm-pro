@@ -175,7 +175,7 @@ func (c *Client) request(
 	method string,
 	path string,
 	requestBody any,
-) (statusCode int, headers http.Header, data []byte, resultErr error) {
+) (int, http.Header, []byte, error) {
 	baseURL, err := c.resolveAccount(access.AccountDomain)
 	if err != nil {
 		return 0, nil, nil, err
@@ -198,13 +198,16 @@ func (c *Client) request(
 	if err != nil {
 		return 0, nil, nil, fmt.Errorf("create amoCRM API request: %w", err)
 	}
-	request.Header.Set("Authorization", "Bearer "+access.Value)
-	request.Header.Set("Accept", "application/json")
 	if requestBody != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
+	return c.sendRequest(request, access)
+}
 
-	finish := requesttiming.Measure(ctx, requesttiming.AmoHTTP)
+func (c *Client) sendRequest(request *http.Request, access AccessToken) (statusCode int, headers http.Header, data []byte, resultErr error) {
+	request.Header.Set("Authorization", "Bearer "+access.Value)
+	request.Header.Set("Accept", "application/json")
+	finish := requesttiming.Measure(request.Context(), requesttiming.AmoHTTP)
 	defer func() {
 		if resultErr == nil && (statusCode < http.StatusOK || statusCode >= http.StatusMultipleChoices) {
 			finish(classifyResponse(statusCode, headers, time.Now()))

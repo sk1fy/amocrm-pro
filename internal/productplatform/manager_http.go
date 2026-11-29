@@ -64,6 +64,8 @@ func ManagerHandler(pool *pgxpool.Pool, options *ManagerOptions, accountGateway 
 	mux.HandleFunc("GET "+managerPath+"accounts/{id}/license-history", managerAuthorized("clients.read", false, api.licenseHistory))
 	mux.HandleFunc("GET "+managerPath+"accounts/{id}/widgets", managerAuthorized("clients.read", false, api.accountWidgets))
 	mux.HandleFunc("POST "+managerPath+"accounts/{id}/refresh", managerAuthorized("clients.write", true, api.refreshAccount))
+	mux.HandleFunc("GET "+managerPath+"accounts/{id}/call-report", managerAuthorized("clients.read", false, api.callReport))
+	mux.HandleFunc("POST "+managerPath+"accounts/{id}/call-report/refresh", managerAuthorized("clients.write", true, api.refreshCallReport))
 	mux.HandleFunc("GET "+managerPath+"operations/{id}", managerAuthorized("clients.write", false, api.operation))
 	mux.HandleFunc("POST "+managerPath+"accounts/{id}/renewals", managerAuthorized("clients.renew", true, api.createAccountRenewal))
 	mux.HandleFunc("POST "+managerPath+"accounts/{id}/subscription", managerAuthorized("clients.renew", true, api.changeSubscription))

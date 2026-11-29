@@ -271,7 +271,7 @@ func toStatus(err error) error {
 		return nil
 	}
 	code := serviceapi.ErrorCode(err)
-	mapping := map[serviceapi.Code]codes.Code{serviceapi.InvalidArgument: codes.InvalidArgument, serviceapi.Unauthenticated: codes.Unauthenticated, serviceapi.PermissionDenied: codes.PermissionDenied, serviceapi.NotFound: codes.NotFound, serviceapi.Conflict: codes.AlreadyExists, serviceapi.Unavailable: codes.Unavailable, serviceapi.DeadlineExceeded: codes.DeadlineExceeded, serviceapi.ResourceExhausted: codes.ResourceExhausted, serviceapi.ReauthRequired: codes.FailedPrecondition, serviceapi.Internal: codes.Internal}
+	mapping := map[serviceapi.Code]codes.Code{serviceapi.InvalidArgument: codes.InvalidArgument, serviceapi.Unauthenticated: codes.Unauthenticated, serviceapi.PermissionDenied: codes.PermissionDenied, serviceapi.NotFound: codes.NotFound, serviceapi.Conflict: codes.AlreadyExists, serviceapi.Unavailable: codes.Unavailable, serviceapi.DeadlineExceeded: codes.DeadlineExceeded, serviceapi.IncompleteResponse: codes.DataLoss, serviceapi.ResourceExhausted: codes.ResourceExhausted, serviceapi.ReauthRequired: codes.FailedPrecondition, serviceapi.Internal: codes.Internal}
 	message := "internal service error"
 	var domain *serviceapi.Error
 	if errors.As(err, &domain) {
