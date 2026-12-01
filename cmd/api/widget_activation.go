@@ -17,7 +17,15 @@ import (
 )
 
 const widgetActivationPath = "/api/v1/widget/activation"
-const compactFieldsProduct = "rkrs_compact_fields"
+
+func requiresActivationName(product string) bool {
+	switch product {
+	case "rkrs_compact_fields", "rkrs_client_avatar", "rkrs_advanced_fields":
+		return true
+	default:
+		return false
+	}
+}
 
 func registerWidgetActivation(router chi.Router, store *corelifecycle.Store, crm *amocrm.Client, client *corelifecycle.ActivationClient,
 	protect func(bool, http.Handler) http.Handler, cors func(http.Handler) http.Handler,
@@ -56,7 +64,7 @@ func registerWidgetActivation(router chi.Router, store *corelifecycle.Store, crm
 			fail(http.StatusServiceUnavailable, "unavailable")
 			return
 		}
-		formName := scope.Product == compactFieldsProduct
+		formName := requiresActivationName(scope.Product)
 		if formName && r.Method == http.MethodPost {
 			input.Name = strings.TrimSpace(input.Name)
 			if !validActivationName(input.Name) {

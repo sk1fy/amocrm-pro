@@ -106,7 +106,7 @@ paths:
                   type: string
                   minLength: 1
                   maxLength: 512
-                  description: Required for rkrs_compact_fields. Read from the activation form.
+                  description: Required for rkrs_compact_fields, rkrs_client_avatar and rkrs_advanced_fields. Taken from the activation form and shown as the installation contact name.
                 consent_version: {type: string, enum: [contact-v1]}
       responses:
         '200':
