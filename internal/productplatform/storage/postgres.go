@@ -135,6 +135,8 @@ func CheckManager(ctx context.Context, pool *pgxpool.Pool) error {
            AND has_table_privilege('platform_manager.widget_feedback','DELETE')
            AND has_table_privilege('platform_manager.subscription_terms','SELECT')
            AND has_table_privilege('platform_company.generations','SELECT')
+           AND (SELECT bool_and(has_column_privilege('platform_company.source_components',field,'UPDATE'))
+                FROM unnest(ARRAY['latest_generation','latest_observed_at','latest_fresh_until','latest_source_state']) field)
            AND has_table_privilege('platform_company.product_workflow_revisions','INSERT')
            AND has_table_privilege('platform_company.installation_deal_settings_revisions','INSERT')
            AND has_column_privilege('platform_company.product_workflow_heads','version','UPDATE')
