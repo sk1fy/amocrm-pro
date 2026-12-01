@@ -50,6 +50,7 @@ migration_ledger() {
     compose exec -T postgres psql -U postgres -d amocrm_platform -Atc \
         "SELECT version, encode(checksum, 'hex'), encode(down_checksum, 'hex'), applied_at FROM schema_migrations ORDER BY version"
 }
+compose exec -T postgres psql -X -U platform_owner -d amocrm_platform < scripts/test-company-snapshot-retention.sql
 original_ledger=$(migration_ledger)
 printf '%s\n' "$original_ledger" | grep -Eq '^000001_runtime\.up\.sql\|[0-9a-f]{64}\|[0-9a-f]{64}\|[^|]+$'
 set -- migrations-platform/*.up.sql
