@@ -62,7 +62,13 @@ func readCompanyProjection(ctx context.Context, tx pgx.Tx, part companyComponent
 	}
 	if p.generation != nil {
 		var state string
-		err = tx.QueryRow(ctx, `SELECT observed_at,fresh_until,source_state FROM platform_company.generations WHERE id=$1 AND scope_id=$2 AND component=$3`, *p.generation, p.activation.Scope, part).Scan(&p.source.ObservedAt, &p.source.FreshUntil, &state)
+		err = tx.QueryRow(ctx, `SELECT
+ CASE WHEN x.current_generation=g.id AND x.latest_generation=g.id THEN x.latest_observed_at ELSE g.observed_at END,
+ CASE WHEN x.current_generation=g.id AND x.latest_generation=g.id THEN x.latest_fresh_until ELSE g.fresh_until END,
+ CASE WHEN x.current_generation=g.id AND x.latest_generation=g.id THEN x.latest_source_state ELSE g.source_state END
+ FROM platform_company.generations g
+ JOIN platform_company.source_components x ON x.scope_id=g.scope_id AND x.component=g.component
+ WHERE g.id=$1 AND g.scope_id=$2 AND g.component=$3`, *p.generation, p.activation.Scope, part).Scan(&p.source.ObservedAt, &p.source.FreshUntil, &state)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return p, errManagerCursor
 		}

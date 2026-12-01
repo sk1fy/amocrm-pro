@@ -1,6 +1,7 @@
 package productplatform
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -243,7 +244,10 @@ func publishCompanyObservation(ctx context.Context, tx pgx.Tx, p companyJobPaylo
 		return queue.Outcome{FailureCode: "source_scope_changed"}, nil
 	}
 	var current, linked *uuid.UUID
-	err = tx.QueryRow(ctx, `SELECT current_generation,current_job_id FROM platform_company.source_components WHERE scope_id=$1 AND component=$2 FOR UPDATE`, p.Scope, p.Component).Scan(&current, &linked)
+	var latestObservation *time.Time
+	err = tx.QueryRow(ctx, `SELECT current_generation,current_job_id,
+ CASE WHEN latest_generation=current_generation THEN latest_observed_at END
+ FROM platform_company.source_components WHERE scope_id=$1 AND component=$2 FOR UPDATE`, p.Scope, p.Component).Scan(&current, &linked, &latestObservation)
 	if err != nil {
 		return queue.Outcome{}, err
 	}
@@ -267,6 +271,10 @@ func publishCompanyObservation(ctx context.Context, tx pgx.Tx, p companyJobPaylo
 		}
 	}
 	if o.code == "" {
+		// PostgreSQL stores timestamps at microsecond precision; compare at the
+		// same precision so a replay cannot bypass the successful watermark.
+		observedAt := o.source.ObservedAt.Truncate(time.Microsecond)
+		o.source.ObservedAt = &observedAt
 		var raw []byte
 		if p.Component == companyClients {
 			raw, _ = json.Marshal(o.clients)
@@ -281,6 +289,9 @@ func publishCompanyObservation(ctx context.Context, tx pgx.Tx, p companyJobPaylo
 		if err != nil {
 			return outcome, err
 		}
+		if latestObservation != nil && (latest == nil || latestObservation.After(*latest)) {
+			latest = latestObservation
+		}
 		if latest != nil && o.source.ObservedAt.Before(*latest) {
 			return queue.Outcome{}, nil
 		}
@@ -288,11 +299,24 @@ func publishCompanyObservation(ctx context.Context, tx pgx.Tx, p companyJobPaylo
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return outcome, err
 		}
-		if existing != uuid.Nil && string(existingHash) != string(hash[:]) {
+		var currentHash []byte
+		if current != nil {
+			err = tx.QueryRow(ctx, `SELECT content_hash FROM platform_company.generations WHERE id=$1 AND scope_id=$2 AND component=$3`, *current, p.Scope, p.Component).Scan(&currentHash)
+			if err != nil {
+				return outcome, err
+			}
+		}
+		if existing != uuid.Nil && !bytes.Equal(existingHash, hash[:]) ||
+			latestObservation != nil && o.source.ObservedAt.Equal(*latestObservation) && !bytes.Equal(currentHash, hash[:]) {
 			o.code = "source_inconsistent"
 			outcome = queue.Outcome{FailureCode: o.code, Retry: true, RetryAfter: time.Minute}
 		} else {
 			generation := existing
+			// Hash the same serialized payload as existing generations. Slice order
+			// and nil/empty values remain significant; source freshness is separate.
+			if current != nil && bytes.Equal(currentHash, hash[:]) {
+				generation = *current
+			}
 			if generation == uuid.Nil {
 				generation = uuid.New()
 				var fields *string
@@ -309,7 +333,15 @@ func publishCompanyObservation(ctx context.Context, tx pgx.Tx, p companyJobPaylo
 					return outcome, err
 				}
 			}
-			_, err = tx.Exec(ctx, `UPDATE platform_company.source_components SET current_generation=$3 WHERE scope_id=$1 AND component=$2`, p.Scope, p.Component, generation)
+			if latest == nil || o.source.ObservedAt.After(*latest) {
+				_, err = tx.Exec(ctx, `UPDATE platform_company.source_components
+ SET current_generation=$3,latest_generation=$3,latest_observed_at=$4,latest_fresh_until=$5,latest_source_state=$6
+ WHERE scope_id=$1 AND component=$2`, p.Scope, p.Component, generation, o.source.ObservedAt, o.source.FreshUntil, o.source.State)
+			} else {
+				// A replay can report another attempt state, but cannot renew the
+				// successful observation's freshness without a newer timestamp.
+				_, err = tx.Exec(ctx, `UPDATE platform_company.source_components SET current_generation=$3 WHERE scope_id=$1 AND component=$2`, p.Scope, p.Component, generation)
+			}
 			if err != nil {
 				return outcome, err
 			}
