@@ -23,14 +23,7 @@ func readReferenceSources(ctx context.Context, crm CRM, b Binding) (referenceSou
 	var out referenceSources
 	group, callCtx := errgroup.WithContext(ctx)
 	group.Go(func() error {
-		zone, err := crm.DistributionAccountTimezone(callCtx, b.InstallationID, b.AccountID)
-		if err == nil {
-			if zone == "" || zone == "Local" || len(zone) > 128 {
-				err = amocrm.ErrIncompleteResponse
-			} else if _, parseErr := time.LoadLocation(zone); parseErr != nil {
-				err = amocrm.ErrIncompleteResponse
-			}
-		}
+		zone, err := readAccountTimezone(callCtx, crm, b)
 		if err != nil {
 			logSourceUnavailable(ctx, "crm_timezone", err)
 			return err
@@ -60,6 +53,20 @@ func readReferenceSources(ctx context.Context, crm CRM, b Binding) (referenceSou
 		return referenceSources{}, err
 	}
 	return out, nil
+}
+
+func readAccountTimezone(ctx context.Context, crm CRM, b Binding) (string, error) {
+	zone, err := crm.DistributionAccountTimezone(ctx, b.InstallationID, b.AccountID)
+	if err != nil {
+		return "", err
+	}
+	if zone == "" || zone == "Local" || len(zone) > 128 {
+		return "", amocrm.ErrIncompleteResponse
+	}
+	if _, err = time.LoadLocation(zone); err != nil {
+		return "", err
+	}
+	return zone, nil
 }
 
 func logSourceUnavailable(ctx context.Context, stage string, err error) {

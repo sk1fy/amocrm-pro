@@ -1,0 +1,11 @@
+services:
+  worker:
+    environment:
+      COMPANY_ENTRY_HTTP_ADDRESS: ':8088'
+      COMPANY_ENTRY_TLS_PROXY: 'true'
+      COMPANY_ENTRY_TEAM_OS_URL: '${COMPANY_ENTRY_TEAM_OS_URL:?set the private TeamOS gateway HTTPS origin}'
+      COMPANY_ENTRY_FRONTEND_ORIGIN: '${COMPANY_ENTRY_FRONTEND_ORIGIN:?set the public TeamOS HTTPS origin}'
+      COMPANY_ENTRY_TEAM_OS_TOKEN: '${COMPANY_ENTRY_TEAM_OS_TOKEN:?set the provisioning credential}'
+      COMPANY_ENTRY_SUBJECT_CHECK_KEY: '${COMPANY_ENTRY_SUBJECT_CHECK_KEY:?set the subject check credential}'
+    ports:
+      - '127.0.0.1:18088:8088'

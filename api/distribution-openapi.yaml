@@ -422,6 +422,49 @@ paths:
           $ref: '#/components/responses/Failure'
       security: *id001
     x-route-owner: worker
+  /internal/v1/distribution/bindings/{bindingId}/setup-references:
+    get:
+      operationId: distributionGetSetupReferences
+      summary: Прочитать доступность пользователей amoCRM и часовой пояс для диагностики группы
+      description: Источники запрашиваются независимо. Пустой массив подтверждает отсутствие активных пользователей. null указывает на недоступный источник.
+      parameters:
+      - name: bindingId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      - name: bindingRevision
+        in: query
+        required: false
+        schema:
+          $ref: '#/components/schemas/Revision'
+      responses:
+        '200':
+          description: Подтверждённый снимок аккаунта; без прав и секретов пользователя
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [activeUserIds, timezone]
+                properties:
+                  activeUserIds:
+                    type: [array, 'null']
+                    items: {type: string, pattern: '^[1-9][0-9]*$'}
+                  timezone: {type: [string, 'null']}
+        '400':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+        '409':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+      security: *id001
+    x-route-owner: worker
   /internal/v1/distribution/bindings/{bindingId}/permissions/batch:
     post:
       operationId: distributionBatchPermissions

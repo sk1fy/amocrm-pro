@@ -22,6 +22,7 @@ type WidgetVerifier interface {
 	Verify(context.Context, string) (widgetauth.Principal, error)
 }
 type Handler struct {
+	CompanyStatus          CompanyStatusReader
 	Store                  *Store
 	CRM                    CRM
 	Verifier               WidgetVerifier
@@ -54,7 +55,7 @@ func (h *Handler) resultError(w http.ResponseWriter, err error) {
 		fail(w, 403, "permission_denied")
 	case errors.Is(err, ErrConflict):
 		fail(w, 409, "binding_mismatch")
-	case errors.Is(err, widgetauth.ErrReplay):
+	case errors.Is(err, widgetauth.ErrReplay), errors.Is(err, widgetauth.ErrInvalidToken):
 		fail(w, 401, "unauthenticated")
 	default:
 		fail(w, 503, "source_unavailable")
@@ -89,6 +90,7 @@ func (h *Handler) RegisterService(router chi.Router, auth Auth) {
 		r.Get("/bindings/{bindingId}", h.getBinding)
 		r.Get("/bindings/{bindingId}/readiness", h.readiness)
 		r.Get("/bindings/{bindingId}/references", h.references)
+		r.Get("/bindings/{bindingId}/setup-references", h.setupReferences)
 		r.Get("/bindings/{bindingId}/leads/{leadId}", h.liveLead)
 		r.Post("/bindings/{bindingId}/recovery-scans", h.startRecovery)
 		r.Get("/bindings/{bindingId}/recovery-scans/{scanId}", h.getRecovery)
@@ -329,8 +331,26 @@ func (h *Handler) widgetBinding(r *http.Request) (Binding, widgetauth.Principal,
 	if e != nil {
 		return b, p, e
 	}
-	e = h.Store.Require(r.Context(), b)
+	e = h.requireWidgetBinding(r.Context(), b)
 	return b, p, e
+}
+
+func (h *Handler) requireWidgetBinding(ctx context.Context, binding Binding) error {
+	if err := h.Store.Require(ctx, binding); err != nil {
+		return err
+	}
+	// Legacy distribution-only deployments have no company-entry service.
+	if h.CompanyStatus == nil {
+		return nil
+	}
+	status, err := h.CompanyStatus.Status(ctx, strconv.FormatInt(binding.AccountID, 10))
+	if err != nil {
+		return ErrUnavailable
+	}
+	if status.State != "present" || status.CompanyID != binding.CompanyID {
+		return ErrConflict
+	}
+	return nil
 }
 func (h *Handler) localAccess(ctx context.Context, b Binding, p widgetauth.Principal, leadID int64) (bool, error) {
 	if h.TeamOSURL == "" || h.Keys[h.TeamOSKeyID] == "" {

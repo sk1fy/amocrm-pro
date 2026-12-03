@@ -62,10 +62,16 @@ func (s *Store) AuthorizeRequest(ctx context.Context, scope Scope, nonce uuid.UU
 	return tx.Commit(ctx)
 }
 func (s *Store) Require(ctx context.Context, b Binding) error {
-	var active bool
-	err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM distribution_bindings WHERE id=$1 AND company_id=$2 AND installation_id=$3 AND integration_id=$4 AND account_id=$5 AND revision=$6 AND state='active')`, b.ID, b.CompanyID, b.InstallationID, b.IntegrationID, b.AccountID, b.Revision).Scan(&active)
+	var active, conflict bool
+	err := s.pool.QueryRow(ctx, `SELECT EXISTS (
+		SELECT FROM distribution_bindings WHERE id=$1 AND company_id=$2 AND installation_id=$3 AND integration_id=$4 AND account_id=$5 AND revision=$6 AND state='active'
+	), EXISTS (SELECT FROM teamos_account_companies WHERE account_id=$5 AND company_id<>$2)`,
+		b.ID, b.CompanyID, b.InstallationID, b.IntegrationID, b.AccountID, b.Revision).Scan(&active, &conflict)
 	if err != nil {
 		return err
+	}
+	if conflict {
+		return ErrConflict
 	}
 	if !active {
 		return ErrDenied

@@ -13,20 +13,59 @@ paths:
       operationId: distributionWidgetBootstrap
       responses:
         '200':
-          description: Active binding and permissions or minimal not_connected state. teamOSUrl is nullable deployment-configured HTTPS link.
+          description: Active binding and permissions, or a minimal connection status. mapping_pending is returned only to a verified setup administrator. Show the synchronization status and retry bootstrap before loading runtime or enabling management. teamOSUrl is a nullable deployment-configured HTTPS link.
           content:
             application/json:
               schema:
                 type: object
                 required: [state, accountId, userId, canManage, teamOSUrl]
                 properties:
-                  state: {type: string, enum: [active, not_connected, ambiguous]}
+                  state: {type: string, enum: [active, not_connected, ambiguous, mapping_pending]}
                   accountId: {type: string, pattern: '^[1-9][0-9]*$'}
                   userId: {type: string, pattern: '^[1-9][0-9]*$'}
                   canManage: {type: boolean}
                   teamOSUrl: {type: [string, 'null']}
                   binding: {type: object}
         default: {$ref: '#/components/responses/Failure'}
+  /api/v1/widget/distribution/setup:
+    get:
+      operationId: distributionWidgetSetup
+      description: |
+        Диагностика для действующего администратора CRM с ролью owner/admin TeamOS.
+        Без фильтров возвращается сводка подключения. ruleId выбирает группу по правилу.
+        Если переданы оба идентификатора, правило должно принадлежать выбранной группе.
+        Чтение не меняет настройки и не запускает назначение.
+      parameters:
+        - {name: groupId, in: query, schema: {type: string, format: uuid}}
+        - {name: ruleId, in: query, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Подтверждённые нули отличаются от неизвестных показателей (null).
+          headers:
+            Cache-Control: {schema: {type: string, enum: [no-store]}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Setup'}
+              example:
+                checkedAt: '2026-12-01T19:00:00+03:00'
+                mappingSync: confirmed
+                mappedEmployeeCount: 3
+                groupCount: 1
+                group:
+                  memberCount: 3
+                  enabledCount: 2
+                  configuredCount: 2
+                  availableNowCount: 0
+                  nextShiftAt: '2026-12-02T09:00:00+03:00'
+                  issues: []
+                rule: {active: true, source: creation, executionMode: live}
+        '400': {$ref: '#/components/responses/SetupError'}
+        '401': {$ref: '#/components/responses/SetupError'}
+        '403': {$ref: '#/components/responses/SetupError'}
+        '404': {$ref: '#/components/responses/SetupError'}
+        '409': {$ref: '#/components/responses/SetupError'}
+        '429': {$ref: '#/components/responses/SetupRateLimited'}
+        '503': {$ref: '#/components/responses/SetupError'}
   /api/v1/widget/distribution/runtime:
     post:
       operationId: distributionWidgetRuntime
@@ -58,6 +97,59 @@ components:
   securitySchemes:
     widgetToken: {type: apiKey, in: header, name: X-Auth-Token}
   schemas:
+    Setup:
+      type: object
+      required: [checkedAt, mappingSync, mappedEmployeeCount, groupCount, group, rule]
+      properties:
+        checkedAt: {type: string, format: date-time}
+        mappingSync: {type: string, enum: [confirmed, pending]}
+        mappedEmployeeCount: {$ref: '#/components/schemas/SetupCount'}
+        groupCount: {$ref: '#/components/schemas/SetupCount'}
+        group:
+          type: [object, 'null']
+          required: [memberCount, enabledCount, configuredCount, availableNowCount, nextShiftAt, issues]
+          properties:
+            memberCount: {$ref: '#/components/schemas/SetupCount'}
+            enabledCount: {$ref: '#/components/schemas/SetupCount'}
+            configuredCount: {$ref: '#/components/schemas/SetupCount'}
+            availableNowCount: {$ref: '#/components/schemas/SetupCount'}
+            nextShiftAt: {type: [string, 'null'], format: date-time}
+            issues:
+              type: array
+              items:
+                type: object
+                required: [code]
+                properties:
+                  code:
+                    type: string
+                    description: >-
+                      Для группы crm_users_unavailable означает недоступный справочник сотрудников,
+                      timezone_required — неизвестный часовой пояс. При сбое обоих источников возвращаются
+                      обе причины. Зависимые счётчики равны null, memberCount и enabledCount остаются доступны.
+                  employeeId: {type: string, format: uuid}
+        rule:
+          type: [object, 'null']
+          required: [active, source, executionMode]
+          properties:
+            active: {type: boolean}
+            source: {type: string, enum: [creation, legacy_stage, digital_pipeline]}
+            executionMode: {type: string, enum: [observe, live]}
+    SetupFailure:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, status, requestId]
+          properties:
+            code: {type: string}
+            message: {type: string}
+            status: {type: integer}
+            requestId: {type: string}
+    SetupCount:
+      type: [integer, 'null']
+      minimum: 0
+      description: Количество на checkedAt или null при неподтверждённых данных.
     RuntimeRequest:
       type: object
       additionalProperties: false
@@ -74,6 +166,24 @@ components:
           type: object
           description: Writes only rules/create, rule/update, group/configuration, action. Rule creation/update accepts executionMode=live|observe (default live with active=false on create). Rule update requires expectedRevision, active and keepCurrentResponsible. Rules expose executionEpoch and nullable liveStartedAt; observations are immutable plans without operation IDs or effects. Lead reads include nullable latestObservation and currentLead (leadId, responsibleUserId/name nullable, observedAt, leadName/url nullable, deleted, absent); the saved plan is distinct from the freshly observed actual owner. Group configuration requires expectedRevision, name, memberIds, disabledMemberIds, active, algorithm=round_robin. Action requires action, requestId (matching envelope), expectedUpdatedAt. No browser binding/company/employee authority fields.
   responses:
+    SetupError:
+      description: |
+        400 — некорректные параметры, 401 — недействительный токен, 403 — отказ в доступе,
+        404 — выбранный ресурс недоступен, 409 — конфликт, 503 — зависимость недоступна.
+      headers:
+        Cache-Control: {schema: {type: string, enum: [no-store]}}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/SetupFailure'}
+    SetupRateLimited:
+      description: Превышена частота запросов. Retry-After задаёт задержку в секундах.
+      headers:
+        Cache-Control: {schema: {type: string, enum: [no-store]}}
+        Retry-After: {schema: {type: integer, minimum: 1}}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/SetupFailure'}
+          example: {error: {code: rate_limited, message: 'Запрос не выполнен. Проверьте подключение и права доступа.', status: 429, requestId: 00000000-0000-4000-8000-000000000003}}
     Failure:
       description: Current authority, source or revision rejected. 503 after write dispatch is an uncertain outcome; preserve request ID and draft for explicit recovery.
       content:

@@ -101,6 +101,17 @@ func TestHTTPBindingRecoveryMappingsAndCurrentPermissions(t *testing.T) {
 	f.timezone = "UTC"
 	f.timezoneErr = ErrUnavailable
 	call("GET", base+"/references", nil, 503)
+	out = call("GET", base+"/setup-references?bindingRevision=1", nil, 200)
+	if strings.TrimSpace(out.Body.String()) != `{"activeUserIds":["1"],"timezone":null}` {
+		t.Fatal("timezone failure hid healthy directory", out.Body)
+	}
+	f.timezoneErr = nil
+	f.err = ErrUnavailable
+	out = call("GET", base+"/setup-references?bindingRevision=1", nil, 200)
+	if strings.TrimSpace(out.Body.String()) != `{"activeUserIds":null,"timezone":"UTC"}` {
+		t.Fatal("users failure hid healthy timezone", out.Body)
+	}
+	f.err = nil
 	f.timezoneErr = nil
 	if _, err := pool.Exec(ctx, "UPDATE installations SET account_domain='https://attacker.invalid/' WHERE id=$1", install); err != nil {
 		t.Fatal(err)
@@ -122,6 +133,7 @@ func TestHTTPBindingRecoveryMappingsAndCurrentPermissions(t *testing.T) {
 	permission["userId"] = 1
 	call("POST", base+"/permissions", permission, 400)
 	call("POST", base+"/revoke", nil, 200)
+	call("GET", base+"/setup-references?bindingRevision=1", nil, 403)
 	call("POST", base+"/permissions", map[string]any{"employeeId": employee, "userId": "1", "leadId": "10"}, 403)
 	// Revoke an intent before confirm: late JWT approval cannot create binding.
 	late := b

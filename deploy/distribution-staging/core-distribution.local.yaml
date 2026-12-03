@@ -32,6 +32,6 @@ services:
       DISTRIBUTION_TEAMOS_URL: '${DISTRIBUTION_TEAMOS_URL}'
     extra_hosts:
       - '${DISTRIBUTION_DOMAIN}:${CORE_BRIDGE_GATEWAY}'
-    ports: !override
+    ports:
       - '127.0.0.1:${WORKER_HEALTH_PORT:-8081}:8081'
       - '127.0.0.1:${WORKER_DISTRIBUTION_PORT:-18084}:8084'
