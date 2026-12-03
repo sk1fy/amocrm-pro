@@ -90,6 +90,7 @@ func (h *Handler) RegisterService(router chi.Router, auth Auth) {
 		r.Get("/bindings/{bindingId}", h.getBinding)
 		r.Get("/bindings/{bindingId}/readiness", h.readiness)
 		r.Get("/bindings/{bindingId}/references", h.references)
+		r.Get("/bindings/{bindingId}/setup-references", h.setupReferences)
 		r.Get("/bindings/{bindingId}/leads/{leadId}", h.liveLead)
 		r.Post("/bindings/{bindingId}/recovery-scans", h.startRecovery)
 		r.Get("/bindings/{bindingId}/recovery-scans/{scanId}", h.getRecovery)

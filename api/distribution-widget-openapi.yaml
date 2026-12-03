@@ -13,14 +13,14 @@ paths:
       operationId: distributionWidgetBootstrap
       responses:
         '200':
-          description: Active binding and permissions or minimal not_connected state. teamOSUrl is nullable deployment-configured HTTPS link.
+          description: Active binding and permissions, or a minimal connection status. mapping_pending is returned only to a verified setup administrator. Show the synchronization status and retry bootstrap before loading runtime or enabling management. teamOSUrl is a nullable deployment-configured HTTPS link.
           content:
             application/json:
               schema:
                 type: object
                 required: [state, accountId, userId, canManage, teamOSUrl]
                 properties:
-                  state: {type: string, enum: [active, not_connected, ambiguous]}
+                  state: {type: string, enum: [active, not_connected, ambiguous, mapping_pending]}
                   accountId: {type: string, pattern: '^[1-9][0-9]*$'}
                   userId: {type: string, pattern: '^[1-9][0-9]*$'}
                   canManage: {type: boolean}
@@ -122,7 +122,10 @@ components:
                 properties:
                   code:
                     type: string
-                    description: Причина отсутствия сопоставления, профиля, шаблона, часового пояса или доступа к справочнику.
+                    description: >-
+                      Для группы crm_users_unavailable означает недоступный справочник сотрудников,
+                      timezone_required — неизвестный часовой пояс. При сбое обоих источников возвращаются
+                      обе причины. Зависимые счётчики равны null, memberCount и enabledCount остаются доступны.
                   employeeId: {type: string, format: uuid}
         rule:
           type: [object, 'null']

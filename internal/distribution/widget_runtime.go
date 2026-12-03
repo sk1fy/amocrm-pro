@@ -242,10 +242,21 @@ func (h *Handler) widgetBootstrap(w http.ResponseWriter, r *http.Request) {
 		Allowed    bool      `json:"allowed"`
 		EmployeeID uuid.UUID `json:"employeeId"`
 		CanManage  bool      `json:"canManage"`
+		Reason     string    `json:"reason"`
 	}
 	if json.Unmarshal(raw, &access) != nil {
 		h.resultError(w, ErrUnavailable)
 		return
+	}
+	if !access.Allowed && access.Reason == "mapping_pending" && h.CompanyStatus != nil {
+		_, sync, verified := h.readWidgetSetup(w, r, b, p, setupCall{})
+		if !verified {
+			return
+		}
+		if sync == "pending" {
+			write(w, 200, map[string]any{"state": "mapping_pending", "accountId": strconv.FormatInt(p.AccountID, 10), "userId": strconv.FormatInt(p.UserID, 10), "canManage": false, "teamOSUrl": h.widgetTeamOSURL()})
+			return
+		}
 	}
 	if !access.Allowed || access.EmployeeID == uuid.Nil {
 		fail(w, 403, "permission_denied")

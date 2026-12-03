@@ -92,3 +92,23 @@ func TestReferenceSourcesParallelAndCancelWithoutPartialResult(t *testing.T) {
 		})
 	}
 }
+
+type slowSetupDirectory struct{ crmFake }
+
+func (*slowSetupDirectory) DistributionUsers(ctx context.Context, _ uuid.UUID) ([]amocrm.DistributionUser, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+func (*slowSetupDirectory) DistributionPipelines(context.Context, uuid.UUID) ([]amocrm.Pipeline, error) {
+	panic("group diagnostics do not require pipelines")
+}
+func TestSetupSourcesBoundSlowDirectoryAndKeepHealthyTimezone(t *testing.T) {
+	start := time.Now()
+	result := readSetupSources(t.Context(), &slowSetupDirectory{}, Binding{})
+	if elapsed := time.Since(start); elapsed >= widgetUpstreamTimeout {
+		t.Fatalf("directory exhausted public timeout: %v", elapsed)
+	}
+	if result.ActiveUserIDs != nil || result.Timezone == nil || *result.Timezone != "UTC" {
+		t.Fatalf("partial result %+v", result)
+	}
+}

@@ -63,15 +63,32 @@ func TestScheduleAndSetupWidgetRoutes(t *testing.T) {
 	if e = f.Pool.QueryRow(ctx, `SELECT employee_id FROM distribution_actor_mappings WHERE binding_id=$1 AND user_id=2`, ds.BindingID).Scan(&employee); e != nil {
 		t.Fatal(e)
 	}
+	pendingMapping := false
+	setupGranted := true
 	upstream := httptest.NewTLSServer(Auth{Keys: keyring, Store: f.Store}.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/internal/v1/distribution/widget-setup":
 			var in setupCall
-			if decode(r, &in) != nil || !in.CRMAdmin || in.GroupID == nil || *in.GroupID != group || in.InstallationID != ds.InstallationID || in.UserID != 2 {
+			if decode(r, &in) != nil || !in.CRMAdmin || in.InstallationID != ds.InstallationID || in.UserID != 2 {
 				t.Error("wrong setup scope")
+			}
+			if !setupGranted {
+				fail(w, 403, "permission_denied")
+				return
+			}
+			if pendingMapping {
+				write(w, 200, map[string]any{"mappingSync": "pending", "groupCount": 3})
+				return
+			}
+			if in.GroupID == nil || *in.GroupID != group {
+				t.Error("wrong diagnostic group")
 			}
 			write(w, 200, map[string]string{"mappingSync": "confirmed"})
 		case "/internal/v1/distribution/widget-access":
+			if pendingMapping {
+				write(w, 200, map[string]any{"allowed": false, "reason": "mapping_pending"})
+				return
+			}
 			write(w, 200, map[string]any{"allowed": true, "employeeId": employee})
 		default:
 			var in scheduleCall
@@ -178,9 +195,20 @@ func TestScheduleAndSetupWidgetRoutes(t *testing.T) {
 	call("GET", "schedule/candidates", token(scheduleClient), "", 403)
 	call("GET", "schedule/month?month=2026-12&companyId=1", token(scheduleClient), "", 400)
 	call("GET", "distribution/setup", token(distributionClient), "", 403)
+	pendingMapping = true
+	call("GET", "distribution/bootstrap", token(distributionClient), "", 403)
 	user := f.CRM.users[2]
 	user.Rights.IsAdmin = true
 	f.CRM.users[2] = user
+	setupGranted = false
+	call("GET", "distribution/bootstrap", token(distributionClient), "", 403)
+	setupGranted = true
+	pending := call("GET", "distribution/bootstrap", token(distributionClient), "", 200)
+	var limited map[string]any
+	if err := json.Unmarshal([]byte(pending), &limited); err != nil || limited["state"] != "mapping_pending" || limited["canManage"] != false || len(limited) != 5 || limited["groupCount"] != nil || limited["binding"] != nil {
+		t.Fatalf("unexpected pending bootstrap: %s", pending)
+	}
+	pendingMapping = false
 	call("GET", "distribution/setup?groupId="+group.String(), token(distributionClient), "", 200)
 	call("GET", "schedule/candidates?offset=10", token(scheduleClient), "", 200)
 	const value = `{"template":{"type":"week","days":[0],"start":"09:00","end":"14:00"}}`
