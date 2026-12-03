@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strings"
 )
 
 // widgetRequestConsumesToken reports whether the verified disposable token must
@@ -13,13 +14,16 @@ import (
 // The amoCRM Web SDK caches one disposable token per widget session and reuses
 // it for the bootstrap/runtime reads. Spending the jti on reads makes every
 // request after the first fail with a replay 401, although every read is
-// otherwise fully verified. Therefore only mutating calls (runtime with
-// write=true) consume the one-time jti; read-only calls are fully verified
+// otherwise fully verified. Only mutations (schedule PUT and distribution
+// runtime with write=true) consume the one-time jti; read-only calls are fully verified
 // without spending it.
 //
 // Fail-closed: a body that cannot be buffered or parsed is treated as a
 // mutation so replay protection is never silently skipped.
 func widgetRequestConsumesToken(r *http.Request) bool {
+	if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v1/widget/schedule/") {
+		return true
+	}
 	if r.Method != http.MethodPost || r.URL.Path != "/api/v1/widget/distribution/runtime" {
 		return false
 	}

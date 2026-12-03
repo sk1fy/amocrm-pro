@@ -3,6 +3,7 @@ package widgetcors
 import (
 	"errors"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 
@@ -28,6 +29,11 @@ var allowedRequestHeaders = map[string]string{
 // It must be mounted only on widget routes. Requests without Origin are
 // treated as non-browser clients and pass through unchanged.
 func Middleware(authorizer OriginAuthorizer) func(http.Handler) http.Handler {
+	return MethodMiddleware(authorizer, http.MethodGet, http.MethodPost)
+}
+
+// MethodMiddleware restricts both preflights and actual requests to the mounted methods.
+func MethodMiddleware(authorizer OriginAuthorizer, methods ...string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 			addVary(response.Header(), "Origin")
@@ -53,10 +59,10 @@ func Middleware(authorizer OriginAuthorizer) func(http.Handler) http.Handler {
 			}
 
 			if request.Method == http.MethodOptions {
-				handlePreflight(response, request, origin)
+				handlePreflight(response, request, origin, methods)
 				return
 			}
-			if request.Method != http.MethodGet && request.Method != http.MethodPost {
+			if !slices.Contains(methods, request.Method) {
 				http.Error(response, "method not allowed", http.StatusMethodNotAllowed)
 				return
 			}
@@ -87,11 +93,11 @@ func BindPrincipalIssuer(next http.Handler) http.Handler {
 	})
 }
 
-func handlePreflight(response http.ResponseWriter, request *http.Request, origin string) {
+func handlePreflight(response http.ResponseWriter, request *http.Request, origin string, methods []string) {
 	addVary(response.Header(), "Access-Control-Request-Method")
 	addVary(response.Header(), "Access-Control-Request-Headers")
 	method := request.Header.Get("Access-Control-Request-Method")
-	if method != http.MethodGet && method != http.MethodPost {
+	if !slices.Contains(methods, method) {
 		http.Error(response, "invalid CORS preflight", http.StatusForbidden)
 		return
 	}

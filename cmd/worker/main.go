@@ -244,6 +244,13 @@ func run() error {
 	}
 	router.Handle("/metrics", promhttp.HandlerFor(registry, promhttp.HandlerOpts{}))
 	healthServer := httpserver.New(cfg.HTTPAddress, router)
+	companyEntryConfig, err := companyentry.LoadConfig()
+	if err != nil {
+		return err
+	}
+	if companyEntryConfig.Address != "" {
+		distributionConfig.CompanyStatus = companyentry.NewAuthority(companyEntryConfig)
+	}
 	var distributionServer *http.Server
 	if distributionConfig.Address != "" {
 		distributionRouter, err := distribution.Router(ctx, pool, keyRing, amocrmAPI, distributionConfig)
@@ -264,10 +271,6 @@ func run() error {
 			return e
 		}
 		taskControlServer = httpserver.New(taskControlConfig.Address, taskControlRouter)
-	}
-	companyEntryConfig, err := companyentry.LoadConfig()
-	if err != nil {
-		return err
 	}
 	var companyEntryServer *http.Server
 	if companyEntryConfig.Address != "" {

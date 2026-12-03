@@ -1,11 +1,6 @@
 # Include in a server with correctly configured TLS certificate and HTTPS.
 # Worker port 8084 must be reachable only from this proxy and private services.
-location = /api/v1/widget/distribution/bootstrap {
-    proxy_pass http://worker:8084;
-    proxy_set_header Host $host;
-    proxy_set_header X-Forwarded-Proto https;
-}
-location = /api/v1/widget/distribution/permissions {
+location ~ ^/api/v1/widget/(distribution|schedule)/ {
     client_max_body_size 64k;
     proxy_pass http://worker:8084;
     proxy_set_header Host $host;

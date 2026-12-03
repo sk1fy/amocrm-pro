@@ -25,7 +25,7 @@ func Router(ctx context.Context, pool *pgxpool.Pool, keys *cryptox.KeyRing, crm 
 		return nil, err
 	}
 	go limiter.Run(ctx)
-	h := &Handler{Store: &Store{Pool: pool}, CRM: crm, Authority: &Client{BaseURL: c.TeamOSURL, Token: c.TeamOSToken, HTTP: &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, FrontendOrigin: c.FrontendOrigin, SubjectCheckKey: c.SubjectCheckKey}
+	h := &Handler{Store: &Store{Pool: pool}, CRM: crm, Authority: NewAuthority(c), FrontendOrigin: c.FrontendOrigin, SubjectCheckKey: c.SubjectCheckKey}
 	router := chi.NewRouter()
 	router.Use(httpmiddleware.RequestID)
 	router.Use(httpmiddleware.Recover(slog.Default()))
@@ -37,4 +37,11 @@ func Router(ctx context.Context, pool *pgxpool.Pool, keys *cryptox.KeyRing, crm 
 	}
 	router.Post("/internal/v1/company-entry/subject-check", h.SubjectCheck)
 	return router, nil
+}
+
+func NewAuthority(c Config) *Client {
+	return &Client{BaseURL: c.TeamOSURL, Token: c.TeamOSToken, HTTP: &http.Client{
+		Timeout:       5 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}}
 }

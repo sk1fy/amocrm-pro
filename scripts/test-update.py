@@ -158,8 +158,16 @@ esac
         self.assertFalse(any(c["args"][0] in ("build", "down", "up") for c in calls))
 
     def test_reversed_overlays_cannot_drop_task_control_port(self):
-        wrong = FILES[:3] + [FILES[4], FILES[3]]
-        self.env["MOCK_DEPLOYED_FILES"] = ",".join(str(self.repo / f) for f in wrong)
+        reversed_overlays = FILES[:3] + [FILES[4], FILES[3]]
+        self.env["MOCK_DEPLOYED_FILES"] = ",".join(str(self.repo / f) for f in reversed_overlays)
+        result, _ = self.run_update("--check")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_overlay_that_replaces_existing_loopback_ports_is_rejected(self):
+        overlay = self.repo / FILES[3]
+        overlay.write_text(overlay.read_text().replace("ports:", "ports: !override"))
+        reversed_overlays = FILES[:3] + [FILES[4], FILES[3]]
+        self.env["MOCK_DEPLOYED_FILES"] = ",".join(str(self.repo / f) for f in reversed_overlays)
         result, calls = self.run_update("main")
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(any(c["args"][0] in ("build", "down", "up") for c in calls))

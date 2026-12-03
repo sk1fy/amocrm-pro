@@ -43,6 +43,9 @@ type widgetRuntimeRequest struct {
 }
 
 func (h *Handler) teamWidgetCall(ctx context.Context, b Binding, path string, payload any) (int, json.RawMessage, error) {
+	return h.signedWidgetCall(ctx, b, path, payload, 256<<10)
+}
+func (h *Handler) signedWidgetCall(ctx context.Context, b Binding, path string, payload any, responseLimit int64) (int, json.RawMessage, error) {
 	if h.TeamOSURL == "" || len(h.Keys[h.TeamOSKeyID]) < 32 {
 		return 0, nil, ErrUnavailable
 	}
@@ -53,6 +56,9 @@ func (h *Handler) teamWidgetCall(ctx context.Context, b Binding, path string, pa
 	raw, e := json.Marshal(payload)
 	if e != nil {
 		return 0, nil, e
+	}
+	if _, schedule := payload.(scheduleCall); schedule && len(raw) > MaxBody {
+		return 0, nil, errInvalidArguments
 	}
 	req, e := http.NewRequestWithContext(ctx, "POST", u.String(), bytes.NewReader(raw))
 	if e != nil {
@@ -83,8 +89,8 @@ func (h *Handler) teamWidgetCall(ctx context.Context, b Binding, path string, pa
 			"request_id", httpmiddleware.RequestIDFromContext(ctx).String(),
 			"stage", stage, "reason_code", "upstream_http_error", "upstream_status", resp.StatusCode)
 	}
-	body, e := io.ReadAll(io.LimitReader(resp.Body, 262145))
-	if e != nil || len(body) > 262144 || !json.Valid(body) {
+	body, e := io.ReadAll(io.LimitReader(resp.Body, responseLimit+1))
+	if e != nil || int64(len(body)) > responseLimit || !json.Valid(body) {
 		if e == nil {
 			e = amocrm.ErrIncompleteResponse
 		}
@@ -222,7 +228,7 @@ func (h *Handler) widgetBootstrap(w http.ResponseWriter, r *http.Request) {
 		h.resultError(w, e)
 		return
 	}
-	if e = h.Store.Require(r.Context(), b); e != nil {
+	if e = h.requireWidgetBinding(r.Context(), b); e != nil {
 		h.resultError(w, e)
 		return
 	}

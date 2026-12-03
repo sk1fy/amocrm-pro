@@ -22,6 +22,7 @@ import (
 )
 
 type Config struct {
+	CompanyStatus                   CompanyStatusReader
 	JWTLeeway, JWTMaxLifetime       time.Duration
 	Address, TeamOSURL, TeamOSKeyID string
 	TeamOSPublicURL                 string
@@ -91,7 +92,7 @@ func routerWithHTTPClient(ctx context.Context, pool *pgxpool.Pool, keys *cryptox
 		return nil, err
 	}
 	store := NewStore(pool)
-	handler := &Handler{Store: store, CRM: crm, Verifier: authenticator, TeamOSURL: c.TeamOSURL, TeamOSKeyID: c.TeamOSKeyID, Keys: c.Keys, HTTP: httpClient, TeamOSPublicURL: c.TeamOSPublicURL, Cipher: keys}
+	handler := &Handler{Store: store, CompanyStatus: c.CompanyStatus, CRM: crm, Verifier: authenticator, TeamOSURL: c.TeamOSURL, TeamOSKeyID: c.TeamOSKeyID, Keys: c.Keys, HTTP: httpClient, TeamOSPublicURL: c.TeamOSPublicURL, Cipher: keys}
 	router := chi.NewRouter()
 	router.Use(httpmiddleware.RequestID)
 	router.Use(httpmiddleware.Recover(slog.Default()))
@@ -110,10 +111,18 @@ func routerWithHTTPClient(ctx context.Context, pool *pgxpool.Pool, keys *cryptox
 		return nil, err
 	}
 	go limiter.Run(ctx)
-	protect := func(next http.Handler) http.Handler {
-		return cors(widgetauth.VerificationMiddleware(authenticator)(widgetcors.BindPrincipalIssuer(limiter.Middleware(widgetauth.ConsumptionMiddlewareWhen(authenticator, widgetRequestConsumesToken)(next)))))
+	protectWith := func(crossOrigin func(http.Handler) http.Handler) func(http.Handler) http.Handler {
+		return func(next http.Handler) http.Handler {
+			return crossOrigin(widgetauth.VerificationMiddleware(authenticator)(widgetcors.BindPrincipalIssuer(limiter.Middleware(widgetauth.ConsumptionMiddlewareWhen(authenticator, widgetRequestConsumesToken)(next)))))
+		}
 	}
-	handler.RegisterWidget(router, protect, cors)
+	handler.RegisterWidget(router, protectWith(cors), cors)
+	origin := widgetcors.NewPostgresAuthorizer(pool)
+	getCors := widgetcors.MethodMiddleware(origin, http.MethodGet)
+	putCors := widgetcors.MethodMiddleware(origin, http.MethodPut)
+	router.Method("GET", "/api/v1/widget/distribution/setup", widgetAPIResponse(protectWith(getCors)(http.HandlerFunc(handler.widgetSetup))))
+	router.Method("OPTIONS", "/api/v1/widget/distribution/setup", widgetAPIResponse(getCors(http.NotFoundHandler())))
+	handler.registerSchedule(router, protectWith(getCors), getCors, protectWith(putCors), putCors)
 	dpReceiver := &DPReceiver{Pool: pool, Jobs: jobs.NewStore(pool), Installations: installations.NewStore(pool), Store: store, MaxBody: MaxBody}
 	router.Method("POST", "/api/v1/widget/distribution/dp", http.HandlerFunc(dpReceiver.Receive))
 	router.Get("/components/distribution/ready", func(w http.ResponseWriter, r *http.Request) {
