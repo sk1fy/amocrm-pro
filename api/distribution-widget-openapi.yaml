@@ -64,6 +64,7 @@ paths:
         '403': {$ref: '#/components/responses/SetupError'}
         '404': {$ref: '#/components/responses/SetupError'}
         '409': {$ref: '#/components/responses/SetupError'}
+        '429': {$ref: '#/components/responses/SetupRateLimited'}
         '503': {$ref: '#/components/responses/SetupError'}
   /api/v1/widget/distribution/runtime:
     post:
@@ -130,6 +131,18 @@ components:
             active: {type: boolean}
             source: {type: string, enum: [creation, legacy_stage, digital_pipeline]}
             executionMode: {type: string, enum: [observe, live]}
+    SetupFailure:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, status, requestId]
+          properties:
+            code: {type: string}
+            message: {type: string}
+            status: {type: integer}
+            requestId: {type: string}
     SetupCount:
       type: [integer, 'null']
       minimum: 0
@@ -158,18 +171,16 @@ components:
         Cache-Control: {schema: {type: string, enum: [no-store]}}
       content:
         application/json:
-          schema:
-            type: object
-            required: [error]
-            properties:
-              error:
-                type: object
-                required: [code, message, status, requestId]
-                properties:
-                  code: {type: string}
-                  message: {type: string}
-                  status: {type: integer}
-                  requestId: {type: string}
+          schema: {$ref: '#/components/schemas/SetupFailure'}
+    SetupRateLimited:
+      description: Превышена частота запросов. Retry-After задаёт задержку в секундах.
+      headers:
+        Cache-Control: {schema: {type: string, enum: [no-store]}}
+        Retry-After: {schema: {type: integer, minimum: 1}}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/SetupFailure'}
+          example: {error: {code: rate_limited, message: 'Запрос не выполнен. Проверьте подключение и права доступа.', status: 429, requestId: 00000000-0000-4000-8000-000000000003}}
     Failure:
       description: Current authority, source or revision rejected. 503 after write dispatch is an uncertain outcome; preserve request ID and draft for explicit recovery.
       content:
