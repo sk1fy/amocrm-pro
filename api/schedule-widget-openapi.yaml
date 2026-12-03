@@ -1,0 +1,391 @@
+openapi: 3.1.0
+info:
+  title: Календарь сотрудников в виджете amoCRM
+  version: 1.0.0
+  description: |
+    Core проверяет одноразовый JWT, установку графика, аккаунт и текущие права.
+    TeamOS определяет компанию и сотрудника. График работает самостоятельно.
+    Читают owner/admin или employee с доступом к разделу schedule.
+    Управляет действующий администратор CRM с ролью owner/admin в TeamOS.
+servers:
+  - url: /
+security:
+  - widgetToken: []
+paths:
+  /api/v1/widget/schedule/bootstrap:
+    get:
+      operationId: scheduleWidgetBootstrap
+      summary: Получить права и состав календаря
+      responses:
+        '200':
+          description: Получить права и состав календаря
+          headers:
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Bootstrap'}
+              example: {state: active, canRead: true, canManage: false, timezone: Europe/Moscow, employees: [{id: 00000000-0000-4000-8000-000000000001, name: Анна}]}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /api/v1/widget/schedule/month:
+    get:
+      operationId: scheduleWidgetMonth
+      summary: Получить смены и исключения за месяц
+      parameters:
+        - {$ref: '#/components/parameters/Month'}
+      responses:
+        '200':
+          description: Получить смены и исключения за месяц
+          headers:
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MonthView'}
+              example: {month: '2026-12', schedules: [{userId: 00000000-0000-4000-8000-000000000001, template: {type: week, days: [0, 1, 2, 3, 4], start: '09:00', end: '18:00'}}], exceptions: [{id: 00000000-0000-4000-8000-000000000002, userId: 00000000-0000-4000-8000-000000000001, date: '2026-12-15', type: vacation}]}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /api/v1/widget/schedule/candidates:
+    get:
+      operationId: scheduleWidgetCandidates
+      summary: Показать скрытых сотрудников по имени и UUID
+      parameters:
+        - {$ref: '#/components/parameters/Limit'}
+        - {$ref: '#/components/parameters/Offset'}
+      responses:
+        '200':
+          description: Показать скрытых сотрудников по имени и UUID
+          headers:
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Candidates'}
+              example: {items: [{id: 00000000-0000-4000-8000-000000000001, name: Анна, template: null}], hasMore: false}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /api/v1/widget/schedule/members/{userId}:
+    put:
+      operationId: scheduleWidgetIncludeMember
+      summary: Включить сотрудника и сохранить его шаблон в одной транзакции
+      parameters:
+        - {$ref: '#/components/parameters/UserId'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SaveTemplate'}
+            example: {template: {type: week, days: [0, 1, 2, 3, 4], start: '09:00', end: '18:00'}}
+      responses:
+        '200':
+          description: Включить сотрудника и сохранить его шаблон в одной транзакции
+          headers:
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/IncludedMember'}
+              example: {showInSchedule: true, userId: 00000000-0000-4000-8000-000000000001, template: {type: week, days: [0, 1, 2, 3, 4], start: '09:00', end: '18:00'}}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /api/v1/widget/schedule/templates/{userId}:
+    put:
+      operationId: scheduleWidgetSaveTemplate
+      summary: Заменить шаблон включённого сотрудника
+      parameters:
+        - {$ref: '#/components/parameters/UserId'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SaveTemplate'}
+            example: {template: {type: cycle, 'on': 2, 'off': 2, cycleStart: '2026-12-01', start: '20:00', end: '08:00'}}
+      responses:
+        '200':
+          description: Заменить шаблон включённого сотрудника
+          headers:
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/UserSchedule'}
+              example: {userId: 00000000-0000-4000-8000-000000000001, template: {type: cycle, 'on': 2, 'off': 2, cycleStart: '2026-12-01', start: '20:00', end: '08:00'}}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /api/v1/widget/schedule/exceptions:
+    put:
+      operationId: scheduleWidgetSaveExceptions
+      summary: Сохранить все исключения одной транзакцией
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ExceptionInputs'}
+            example: [{userId: 00000000-0000-4000-8000-000000000001, date: '2026-12-15', type: vacation}]
+      responses:
+        '200':
+          description: Сохранить все исключения одной транзакцией
+          headers:
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SavedExceptions'}
+              example: [{id: 00000000-0000-4000-8000-000000000002, userId: 00000000-0000-4000-8000-000000000001, date: '2026-12-15', type: vacation}]
+        '400': {$ref: '#/components/responses/Invalid'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+components:
+  securitySchemes:
+    widgetToken: {type: apiKey, in: header, name: X-Auth-Token}
+  headers:
+    NoStore:
+      schema: {type: string, enum: [no-store]}
+  parameters:
+    Month:
+      name: month
+      in: query
+      required: true
+      schema: {$ref: '#/components/schemas/Month'}
+    UserId:
+      name: userId
+      in: path
+      required: true
+      description: UUID сотрудника TeamOS, чей график изменяют.
+      schema: {$ref: '#/components/schemas/Id'}
+    Limit:
+      name: limit
+      in: query
+      schema: {type: integer, minimum: 1, default: 50}
+    Offset:
+      name: offset
+      in: query
+      schema: {type: integer, minimum: 0, default: 0}
+  schemas:
+    Id: {type: string, format: uuid}
+    Month: {type: string, pattern: '^[0-9]{4}-(0[1-9]|1[0-2])$'}
+    Time: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'}
+    Bootstrap:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [state, canRead, canManage]
+          properties:
+            state: {type: string, enum: [not_connected, ambiguous]}
+            canRead: {type: boolean, enum: [false]}
+            canManage: {type: boolean, enum: [false]}
+        - type: object
+          additionalProperties: false
+          description: У управляющего присутствует setup, у читателя доступны только разрешённые строки.
+          required: [state, canRead, canManage, timezone, employees]
+          oneOf:
+            - properties: {canManage: {enum: [true]}}
+              required: [setup]
+            - properties: {canManage: {enum: [false]}}
+              not: {required: [setup]}
+          properties:
+            state: {type: string, enum: [active]}
+            canRead: {type: boolean, enum: [true]}
+            canManage: {type: boolean}
+            timezone: {type: [string, 'null'], description: Имя часового пояса IANA привязанного аккаунта.}
+            employees:
+              type: array
+              items: {$ref: '#/components/schemas/Employee'}
+            setup:
+              type: object
+              required: [checkedAt, eligibleCount, includedCount, withTemplateCount]
+              properties:
+                checkedAt: {type: string, format: date-time}
+                eligibleCount: {type: integer, minimum: 0}
+                includedCount: {type: integer, minimum: 0}
+                withTemplateCount: {type: integer, minimum: 0}
+    Employee:
+      type: object
+      required: [id, name]
+      additionalProperties: false
+      properties:
+        id: {$ref: '#/components/schemas/Id'}
+        name: {type: string}
+    Template:
+      description: Время в часовом поясе аккаунта. Конец раньше начала означает ночную смену. Начало и конец должны различаться.
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [type, days, start, end]
+          properties:
+            type: {type: string, enum: [week]}
+            days:
+              description: 0 — понедельник, 6 — воскресенье.
+              type: array
+              minItems: 1
+              uniqueItems: true
+              items: {type: integer, minimum: 0, maximum: 6}
+            start: {$ref: '#/components/schemas/Time'}
+            end: {$ref: '#/components/schemas/Time'}
+        - type: object
+          additionalProperties: false
+          required: [type, 'on', 'off', cycleStart, start, end]
+          properties:
+            type: {type: string, enum: [cycle]}
+            'on': {type: integer, minimum: 1}
+            'off': {type: integer, minimum: 1}
+            cycleStart: {type: string, format: date}
+            start: {$ref: '#/components/schemas/Time'}
+            end: {$ref: '#/components/schemas/Time'}
+    SaveTemplate:
+      type: object
+      additionalProperties: false
+      required: [template]
+      properties:
+        template: {$ref: '#/components/schemas/Template'}
+    UserSchedule:
+      type: object
+      required: [userId, template]
+      properties:
+        userId: {$ref: '#/components/schemas/Id'}
+        template: {$ref: '#/components/schemas/Template'}
+    IncludedMember:
+      allOf:
+        - {$ref: '#/components/schemas/UserSchedule'}
+        - type: object
+          required: [showInSchedule]
+          properties:
+            showInSchedule: {type: boolean, enum: [true]}
+    Candidates:
+      type: object
+      required: [items, hasMore]
+      properties:
+        hasMore: {type: boolean}
+        items:
+          type: array
+          items:
+            type: object
+            required: [id, name, template]
+            properties:
+              id: {$ref: '#/components/schemas/Id'}
+              name: {type: string}
+              template:
+                oneOf:
+                  - {$ref: '#/components/schemas/Template'}
+                  - {type: 'null'}
+    MonthView:
+      type: object
+      required: [month, schedules, exceptions]
+      properties:
+        month: {$ref: '#/components/schemas/Month'}
+        schedules:
+          type: array
+          items: {$ref: '#/components/schemas/UserSchedule'}
+        exceptions: {$ref: '#/components/schemas/SavedExceptions'}
+    ShiftType: {type: string, enum: [work, 'off', vacation, sick, trip]}
+    ExceptionInput:
+      description: Исключение заменяет шаблон на указанную дату. Для work нужны start и end.
+      type: object
+      additionalProperties: false
+      required: [userId, date, type]
+      oneOf:
+        - properties: {type: {enum: [work]}}
+          required: [start, end]
+        - properties: {type: {enum: ['off', vacation, sick, trip]}}
+      properties:
+        userId: {$ref: '#/components/schemas/Id'}
+        date: {type: string, format: date}
+        type: {$ref: '#/components/schemas/ShiftType'}
+        start: {$ref: '#/components/schemas/Time'}
+        end: {$ref: '#/components/schemas/Time'}
+        note: {type: string}
+    ExceptionInputs:
+      type: array
+      items: {$ref: '#/components/schemas/ExceptionInput'}
+    SavedExceptions:
+      type: array
+      items:
+        type: object
+        required: [id, userId, date, type]
+        properties:
+          id: {$ref: '#/components/schemas/Id'}
+          userId: {$ref: '#/components/schemas/Id'}
+          date: {type: string, format: date}
+          type: {$ref: '#/components/schemas/ShiftType'}
+          start: {$ref: '#/components/schemas/Time'}
+          end: {$ref: '#/components/schemas/Time'}
+          note: {type: string}
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, status, requestId]
+          properties:
+            code: {type: string}
+            message: {type: string}
+            status: {type: integer}
+            requestId: {type: string}
+  responses:
+    Invalid:
+      description: Формат или значение запроса недопустимы.
+      headers:
+        Cache-Control: {$ref: '#/components/headers/NoStore'}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+          example: {error: {code: validation_failed, message: 'Запрос не выполнен. Проверьте подключение и права доступа.', status: 400, requestId: 00000000-0000-4000-8000-000000000003}}
+    Unauthenticated:
+      description: Токен отсутствует, истёк или уже использован.
+      headers:
+        Cache-Control: {$ref: '#/components/headers/NoStore'}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+          example: {error: {code: unauthenticated, message: 'Запрос не выполнен. Проверьте подключение и права доступа.', status: 401, requestId: 00000000-0000-4000-8000-000000000003}}
+    Forbidden:
+      description: У пользователя или установки нет прав на этот вызов.
+      headers:
+        Cache-Control: {$ref: '#/components/headers/NoStore'}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+          example: {error: {code: permission_denied, message: 'Запрос не выполнен. Проверьте подключение и права доступа.', status: 403, requestId: 00000000-0000-4000-8000-000000000003}}
+    NotFound:
+      description: Запрошенный ресурс недоступен в текущей компании.
+      headers:
+        Cache-Control: {$ref: '#/components/headers/NoStore'}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+          example: {error: {code: resource_not_found, message: 'Запрос не выполнен. Проверьте подключение и права доступа.', status: 404, requestId: 00000000-0000-4000-8000-000000000003}}
+    Conflict:
+      description: Обнаружен конфликт привязки или состояния.
+      headers:
+        Cache-Control: {$ref: '#/components/headers/NoStore'}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+          example: {error: {code: binding_mismatch, message: 'Запрос не выполнен. Проверьте подключение и права доступа.', status: 409, requestId: 00000000-0000-4000-8000-000000000003}}
+    Unavailable:
+      description: Зависимость недоступна. После потери ответа на запись перечитайте месяц.
+      headers:
+        Cache-Control: {$ref: '#/components/headers/NoStore'}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+          example: {error: {code: source_unavailable, message: 'Запрос не выполнен. Проверьте подключение и права доступа.', status: 503, requestId: 00000000-0000-4000-8000-000000000003}}
