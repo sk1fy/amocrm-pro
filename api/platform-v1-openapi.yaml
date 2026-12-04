@@ -508,10 +508,12 @@ paths:
       - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 100, default: 25}}
       - {name: cursor, in: query, required: false, schema: {type: string}}
       - {name: q, in: query, required: false, schema: {type: string, maxLength: 200}}
-      - {name: classification, in: query, required: false, schema: {type: array, items: {type: string}}}
+      - {name: classification, in: query, required: false, description: Значение unclassified выбирает аккаунты без принадлежности., schema: {type: array, items: {type: string}}}
       - {name: product_id, in: query, required: false, schema: {type: string, format: uuid}}
       - {name: license_before, in: query, required: false, schema: {type: string, format: date-time}}
-      - {name: data_group, in: query, required: false, schema: {type: string, enum: [receiving, no_data, blocked]}}
+      - {name: license_from, in: query, required: false, description: Первый включительный день срока по Москве., schema: {type: string, format: date}}
+      - {name: license_to, in: query, required: false, description: Последний включительный день срока по Москве., schema: {type: string, format: date}}
+      - {name: data_group, in: query, required: false, schema: {type: string, enum: [receiving, no_data, blocked, trial, expired]}}
       - {name: tariff, in: query, required: false, schema: {type: string, enum: [FREE, TOP, PRO, trial]}}
       - {name: renewal_channel, in: query, required: false, schema: {type: string, enum: [direct, partner]}}
       - {name: active_users_min, in: query, required: false, schema: {type: integer, minimum: 0}}
@@ -540,10 +542,12 @@ paths:
       - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 100, default: 25}}
       - {name: cursor, in: query, required: false, schema: {type: string}}
       - {name: q, in: query, required: false, schema: {type: string, maxLength: 200}}
-      - {name: classification, in: query, required: false, schema: {type: array, items: {type: string}}}
+      - {name: classification, in: query, required: false, description: Значение unclassified выбирает аккаунты без принадлежности., schema: {type: array, items: {type: string}}}
       - {name: product_id, in: query, required: false, schema: {type: string, format: uuid}}
       - {name: license_before, in: query, required: false, schema: {type: string, format: date-time}}
-      - {name: data_group, in: query, required: false, schema: {type: string, enum: [receiving, no_data, blocked]}}
+      - {name: license_from, in: query, required: false, description: Первый включительный день срока по Москве., schema: {type: string, format: date}}
+      - {name: license_to, in: query, required: false, description: Последний включительный день срока по Москве., schema: {type: string, format: date}}
+      - {name: data_group, in: query, required: false, schema: {type: string, enum: [receiving, no_data, blocked, trial, expired]}}
       - {name: tariff, in: query, required: false, schema: {type: string, enum: [FREE, TOP, PRO, trial]}}
       - {name: renewal_channel, in: query, required: false, schema: {type: string, enum: [direct, partner]}}
       - {name: active_users_min, in: query, required: false, schema: {type: integer, minimum: 0}}
@@ -2305,6 +2309,8 @@ components:
         widget_tariffs: {type: array, items: {type: string, enum: [FREE, TOP, PRO, trial]}, uniqueItems: true}
         renewal_channel: {type: string, enum: [direct, partner]}
         license: {$ref: '#/components/schemas/ObservationLicense'}
+        amo_license_status: {$ref: '#/components/schemas/AmoLicenseStatus'}
+        license_ends_on: {type: string, format: date, description: Дата срока лицензии или пробного периода по Москве.}
         active_users: {$ref: '#/components/schemas/ObservationCount'}
         version: {type: integer, minimum: 1, maximum: 9007199254740991}
       required:
@@ -2671,6 +2677,7 @@ components:
           description: Время последнего наблюдения домена, имени и часового пояса аккаунта в amoCRM.
         amostart: {$ref: '#/components/schemas/ObservationDate'}
         amo_license_status: {$ref: '#/components/schemas/AmoLicenseStatus'}
+        license_ends_on: {type: string, format: date, description: Дата срока лицензии или пробного периода по Москве.}
         capabilities: {type: array, items: {$ref: '#/components/schemas/Capability'}}
       required:
       - account_id
@@ -2854,8 +2861,13 @@ components:
       additionalProperties: false
       properties:
         field_id: {type: string, format: uuid}
-        op: {type: string, enum: [eq, in, exists, lt, gte]}
-        value: {}
+        op: {type: string, enum: [eq, in, exists, lt, gte, between, contains]}
+        value:
+          description: >-
+            Для поля fddde812-2f81-5bc6-befe-75368d192ec7 between принимает объект
+            с одной или двумя включительными датами from и to по Москве.
+            Для поля 0d6a0525-8644-5635-8e13-b8c9ad928362 contains принимает
+            от 1 до 200 символов и ищет буквальную подстроку без учёта регистра.
       required:
       - field_id
       - op

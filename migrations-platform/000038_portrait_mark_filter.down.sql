@@ -1,0 +1,2 @@
+DROP VIEW platform_manager.portrait_mark_changes;
+DROP INDEX platform_manager.account_change_events_portrait_marks_by_account;

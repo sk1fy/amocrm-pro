@@ -46,6 +46,30 @@ const accountLicenseStatusJoin = `
         END AS state
     ) amo_license`
 
+const accountLicenseTermsJoins = accountLicenseEvidenceJoins + `
+    CROSS JOIN (SELECT transaction_timestamp() AS as_of) license_clock
+    ` + accountLicenseStatusJoin + `
+    CROSS JOIN LATERAL (
+        SELECT (CASE
+            WHEN amo_license.state IN ('trial', 'expired_pending') THEN signals.trial_end
+            WHEN amo_license.state <> 'unpaid' THEN l.license_until
+        END AT TIME ZONE 'Europe/Moscow')::date AS day
+    ) license_day
+    CROSS JOIN LATERAL (
+        SELECT CASE WHEN license_day.day BETWEEN DATE '0001-01-01' AND DATE '9999-12-31'
+            THEN license_day.day END AS ends_on
+    ) license_terms
+    CROSS JOIN LATERAL (
+        SELECT CASE
+            WHEN amo_license.state='trial' THEN 'trial'
+            WHEN amo_license.state='expired_pending'
+                 OR (ls.result_code IS NULL AND l.observed_at<=license_clock.as_of
+                     AND l.observed_at+interval '24 hours'>license_clock.as_of
+                     AND license_terms.ends_on<(license_clock.as_of AT TIME ZONE 'Europe/Moscow')::date)
+                THEN 'expired'
+        END AS segment
+    ) license_group`
+
 const amoLicenseStatusJSON = `jsonb_strip_nulls(jsonb_build_object(
     'state',amo_license.state,
     'source',CASE amo_license.state
@@ -60,7 +84,8 @@ const amoLicenseStatusJSON = `jsonb_strip_nulls(jsonb_build_object(
         WHEN 'trial' THEN signals.trial_observed_at
         WHEN 'expired_pending' THEN signals.trial_observed_at
     END,
-    'trial_end',CASE WHEN amo_license.state IN ('trial','expired_pending') THEN signals.trial_end END))`
+    'trial_end',CASE WHEN amo_license.state IN ('trial','expired_pending')
+        THEN to_char(signals.trial_end AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS"Z"') END))`
 
 func enrollAmoStart(ctx context.Context, tx pgx.Tx) (bool, error) {
 	var busy bool

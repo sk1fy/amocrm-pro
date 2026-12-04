@@ -75,3 +75,4 @@ scope belongs in GitHub Issues.
 - [0060. Две проверки лимита подписки](0060-subscription-seat-checks.md).
 - [0062. Тариф amoCRM из виджета](0062-widget-account-license.md).
 - [0063. Отчёт по звонкам](0063-manager-call-report.md).
+- [0064. Фильтры лицензии и портрета](0064-manager-license-portrait-filters.md).

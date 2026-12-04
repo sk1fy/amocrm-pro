@@ -87,7 +87,7 @@ func parseAccountFilters(raw string) (accountFilters, string, error) {
 			f.Limit, err = accountInteger(value, 1, 100)
 		case "data_group":
 			switch value {
-			case "receiving", "no_data", "blocked":
+			case "receiving", "no_data", "blocked", "trial", "expired":
 				f.DataGroup = value
 			default:
 				err = errManagerInput
@@ -115,6 +115,13 @@ func parseAccountFilters(raw string) (accountFilters, string, error) {
 			when, err = time.Parse(time.RFC3339Nano, value)
 			utc := when.UTC()
 			f.LicenseBefore = &utc
+		case "license_from", "license_to":
+			err = validateAccountDate(value)
+			if key == "license_from" {
+				f.LicenseFrom = value
+			} else {
+				f.LicenseTo = value
+			}
 		case "active_users_min", "active_users_max":
 			var n int
 			n, err = accountInteger(value, 0, 2147483647)
@@ -140,7 +147,22 @@ func parseAccountFilters(raw string) (accountFilters, string, error) {
 	if f.UsersMin != nil && f.UsersMax != nil && *f.UsersMin > *f.UsersMax {
 		return f, "", errManagerInput
 	}
+	if accountDateRangeReversed(f.LicenseFrom, f.LicenseTo) {
+		return f, "", errManagerInput
+	}
 	return f, cursor, nil
+}
+
+func validateAccountDate(raw string) error {
+	day, err := time.Parse(time.DateOnly, raw)
+	if err != nil || day.Year() < 1 || day.Format(time.DateOnly) != raw {
+		return errManagerInput
+	}
+	return nil
+}
+
+func accountDateRangeReversed(from, to string) bool {
+	return from != "" && to != "" && from > to
 }
 
 func boundedAccountQuery(raw string) (url.Values, error) {

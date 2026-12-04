@@ -202,11 +202,49 @@ func TestPlatformPortraitAcrossReplicas(t *testing.T) {
 	if topicResults := managerJSON[accountPage](t, search(second.private, "", mergedTopicSearch, http.StatusOK).body); topicResults.Summary.Total != 1 {
 		t.Fatalf("restored topic did not retain its note: %+v", topicResults)
 	}
+	// Pin the recorded mark just before midnight in Moscow. The audit stores its
+	// own calendar day and a separate note.
+	_, err = owner.Exec(ctx, `UPDATE platform_manager.account_change_events
+		SET occurred_at='2026-09-14T20:59:59Z' WHERE command_id=$1`, editA.id)
+	mustManager(t, err)
+	dateField := portraitFieldID("mark_or_audit_date")
+	textField := portraitFieldID("search_text")
+	for _, tc := range []struct {
+		filter string
+		total  int
+	}{
+		{condition(dateField, "between", `{"from":"2026-09-13","to":"2026-09-13"}`), 1},
+		{condition(dateField, "between", `{"from":"2026-09-14","to":"2026-09-14"}`), 1},
+		{condition(dateField, "between", `{"from":"2026-09-15","to":"2026-09-15"}`), 0},
+		{condition(textField, "contains", `"EXAMPLE.TEST"`), 1},
+		{condition(textField, "contains", `"PRIVATE AUDIT"`), 1},
+		{condition(textField, "contains", `"ПЕРВЫЙ"`), 1},
+		{condition(textField, "contains", `"aud_t%"`), 0},
+		{fmt.Sprintf(`{"and":[%s,%s]}`, condition(dateField, "between", `{"to":"2026-09-14"}`), condition(textField, "contains", `"B2B"`)), 0},
+	} {
+		body := `{"portrait_filter":` + tc.filter + `}`
+		result := managerJSON[accountPage](t, search(second.private, "", body, http.StatusOK).body)
+		if result.Summary.Total != tc.total {
+			t.Fatalf("portrait filter %s selected %d accounts, want %d", tc.filter, result.Summary.Total, tc.total)
+		}
+		if tc.total == 1 && !bytes.Contains(result.Items[0], []byte(accountA.String())) {
+			t.Fatalf("portrait filter selected the wrong account: %s", result.Items[0])
+		}
+	}
+	absentOwner := managerJSON[accountPage](t, managerRequest(t, manager, http.MethodGet,
+		second.private+managerPath+"accounts?classification=unclassified", writer, none, "", http.StatusOK).body)
+	if absentOwner.Summary.Total != 2 || absentOwner.Summary.Overview["all"].ByClassification["unclassified"] != 2 {
+		t.Fatalf("accounts without classification were lost: %+v", absentOwner.Summary)
+	}
 	search(second.private, *filtered.Next, mergedTopicSearch, http.StatusBadRequest).requireCode(t, "invalid_cursor")
 	for _, malformed := range []string{
 		fmt.Sprintf(`{"portrait_filter":%s}`, condition(uuid.New(), "eq", `"unknown"`)),
 		fmt.Sprintf(`{"portrait_filter":{"and":[{"or":[{"and":[%s]}]}]}}`, rating),
 		fmt.Sprintf(`{"portrait_filter":{"and":[%s],"or":[%s]}}`, rating, b2b),
+		`{"portrait_filter":` + condition(dateField, "between", `{"from":"2026-09-16","to":"2026-09-15"}`) + `}`,
+		`{"portrait_filter":` + condition(dateField, "between", `{"from":"2026-02-30"}`) + `}`,
+		`{"portrait_filter":` + condition(textField, "eq", `"bad operator"`) + `}`,
+		`{"portrait_filter":` + condition(textField, "contains", `"  "`) + `}`,
 	} {
 		search(second.private, "", malformed, http.StatusBadRequest).requireCode(t, "validation_failed")
 	}
