@@ -32,6 +32,8 @@ type accountFilters struct {
 	DataGroup      string          `json:",omitempty"`
 	Tariff         string          `json:",omitempty"`
 	RenewalChannel string          `json:",omitempty"`
+	LicenseFrom    string          `json:",omitempty"`
+	LicenseTo      string          `json:",omitempty"`
 }
 
 func (f accountFilters) hash() [32]byte {
@@ -111,7 +113,10 @@ const accountSummaryJSON = `jsonb_build_object(
     'active_products_count',a.active_products_count,'license',` + licenseObservation + `,
 	'active_users',jsonb_strip_nulls(jsonb_build_object('value',u.active_count,` + rosterObservationFields + `)))`
 
-const accountListJSON = accountSummaryJSON + ` || jsonb_strip_nulls(jsonb_build_object(
+const accountLicenseJSON = `jsonb_strip_nulls(jsonb_build_object(
+    'amo_license_status',` + amoLicenseStatusJSON + `,'license_ends_on',license_terms.ends_on))`
+
+const accountListJSON = accountSummaryJSON + ` || ` + accountLicenseJSON + ` || jsonb_strip_nulls(jsonb_build_object(
     'time_zone',i.time_zone,'widget_tariffs',to_jsonb(COALESCE(tariffs.items,ARRAY[]::text[])),
     'data_group',status.data_group,'renewal_channel',status.renewal_channel))`
 
@@ -140,29 +145,30 @@ const accountTariffsJoin = `
 
 func accountOverview(ctx context.Context, tx pgx.Tx) (map[string]accountOverviewGroup, error) {
 	rows, err := tx.Query(ctx, `
-        SELECT status.data_group,COALESCE(p.classification,''),count(*)::integer
-        FROM platform_manager.visible_accounts a `+accountObservationJoins+accountStatusJoin+`
-        GROUP BY 1,2`)
+        SELECT status.data_group,COALESCE(license_group.segment,''),COALESCE(p.classification,'unclassified'),count(*)::integer
+        FROM platform_manager.visible_accounts a `+accountObservationJoins+accountStatusJoin+accountLicenseTermsJoins+`
+        GROUP BY 1,2,3`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	overview := make(map[string]accountOverviewGroup, 4)
-	for _, group := range []string{"all", "receiving", "no_data", "blocked"} {
+	overview := make(map[string]accountOverviewGroup, 6)
+	for _, group := range []string{"all", "receiving", "no_data", "blocked", "trial", "expired"} {
 		overview[group] = accountOverviewGroup{ByClassification: map[string]int{}}
 	}
 	for rows.Next() {
-		var group, classification string
+		var group, licenseGroup, classification string
 		var count int
-		if err := rows.Scan(&group, &classification, &count); err != nil {
+		if err := rows.Scan(&group, &licenseGroup, &classification, &count); err != nil {
 			return nil, err
 		}
-		for _, key := range []string{"all", group} {
+		for _, key := range []string{"all", group, licenseGroup} {
+			if key == "" {
+				continue
+			}
 			value := overview[key]
 			value.Total += count
-			if classification != "" {
-				value.ByClassification[classification] += count
-			}
+			value.ByClassification[classification] += count
 			overview[key] = value
 		}
 	}
@@ -218,21 +224,21 @@ func (s managerStore) accountSnapshot(ctx context.Context, actor managerActor, f
 	if _, err = tx.Exec(ctx, `UPDATE platform_manager.account_snapshot_admission SET marker=NOT marker WHERE id`); err != nil {
 		return page, accountSeek{}, err
 	}
-	args := []any{f.Q, f.Classification, f.Product, f.LicenseBefore, f.UsersMin, f.UsersMax, f.DataGroup, f.Tariff, f.RenewalChannel}
+	args := []any{f.Q, f.Classification, f.Product, f.LicenseBefore, f.UsersMin, f.UsersMax, f.DataGroup, f.Tariff, f.RenewalChannel, f.LicenseFrom, f.LicenseTo}
 	from := accountListFrom
 	filterArgs, predicate, err := portraitAccountListPredicate(ctx, tx, f.Portrait, len(args)+2)
 	if err != nil {
 		return page, accountSeek{}, err
 	}
 	if f.Portrait != nil {
-		from = accountListJoins + ` LEFT JOIN platform_manager.account_portraits pf USING(account_id) ` + accountListWhere + predicate
+		from = accountListJoins + ` LEFT JOIN platform_manager.account_portraits pf ON pf.account_id=a.account_id ` + accountListWhere + predicate
 	}
 	listArgs := func(limitOrSnapshot any) []any {
 		return append(append(args, limitOrSnapshot), filterArgs...)
 	}
 	err = tx.QueryRow(ctx, `
 		SELECT transaction_timestamp(),count(*)::integer
-		FROM (SELECT 1 `+from+` LIMIT $10) matching`,
+		FROM (SELECT 1 `+from+` LIMIT $12) matching`,
 		listArgs(accountSnapshotRows+1)...).Scan(&page.SnapshotAt, &page.Summary.Total)
 	if err != nil {
 		return page, accountSeek{}, err
@@ -246,7 +252,7 @@ func (s managerStore) accountSnapshot(ctx context.Context, actor managerActor, f
 		return page, accountSeek{}, err
 	}
 	if page.Summary.Total <= f.Limit {
-		rows, err := tx.Query(ctx, `SELECT `+accountListJSON+from+` ORDER BY `+accountOrder(f.Sort)+` LIMIT $10`,
+		rows, err := tx.Query(ctx, `SELECT `+accountListJSON+from+` ORDER BY `+accountOrder(f.Sort)+` LIMIT $12`,
 			listArgs(f.Limit)...)
 		if err != nil {
 			return page, accountSeek{}, err
@@ -263,7 +269,7 @@ func (s managerStore) accountSnapshot(ctx context.Context, actor managerActor, f
 	}
 	_, err = tx.Exec(ctx, `
 		INSERT INTO platform_manager.account_snapshot_items(snapshot_id,ordinal,item)
-		SELECT $10,row_number() OVER (ORDER BY `+accountOrder(f.Sort)+`)::integer,`+accountListJSON+from,
+		SELECT $12,row_number() OVER (ORDER BY `+accountOrder(f.Sort)+`)::integer,`+accountListJSON+from,
 		listArgs(snapshot)...)
 	if err != nil {
 		return page, accountSeek{}, err
@@ -302,22 +308,24 @@ func saveAccountSnapshot(ctx context.Context, tx pgx.Tx, id uuid.UUID, actor man
 const accountListFrom = accountListJoins + accountListWhere
 
 const accountListJoins = `
-	FROM platform_manager.visible_accounts a ` + accountObservationJoins + accountStatusJoin + accountTariffsJoin
+	FROM platform_manager.visible_accounts a ` + accountObservationJoins + accountStatusJoin + accountTariffsJoin + accountLicenseTermsJoins
 
 const accountListWhere = `
 	WHERE ($1='' OR strpos(a.amo_account_id::text,$1)>0 OR strpos(lower(COALESCE(p.display_name,i.display_name)),lower($1))>0
 		OR strpos(lower(i.current_domain),lower($1))>0 OR strpos(lower(p.partner_name),lower($1))>0
 		OR EXISTS (SELECT FROM platform_manager.account_domains d WHERE d.account_id=a.account_id
 			AND d.domain<>i.current_domain AND strpos(lower(d.domain),lower($1))>0))
-	  AND (COALESCE(cardinality($2::text[]),0)=0 OR p.classification=ANY($2))
+	  AND (COALESCE(cardinality($2::text[]),0)=0 OR COALESCE(p.classification,'unclassified')=ANY($2))
 	  AND ($3::uuid IS NULL OR EXISTS (
 		SELECT FROM platform_manager.account_product_directory p WHERE p.account_id=a.account_id AND p.product_id=$3))
 	  AND ($4::timestamptz IS NULL OR l.license_until<$4)
 	  AND ($5::integer IS NULL OR u.active_count>=$5)
 	  AND ($6::integer IS NULL OR u.active_count<=$6)
-      AND ($7='' OR status.data_group=$7)
+      AND ($7='' OR status.data_group=$7 OR license_group.segment=$7)
       AND ($8='' OR $8=ANY(tariffs.items))
-      AND ($9='' OR status.renewal_channel=$9)`
+      AND ($9='' OR status.renewal_channel=$9)
+      AND (NULLIF($10::text,'')::date IS NULL OR license_terms.ends_on>=NULLIF($10::text,'')::date)
+      AND (NULLIF($11::text,'')::date IS NULL OR license_terms.ends_on<=NULLIF($11::text,'')::date)`
 
 func continueAccounts(ctx context.Context, tx pgx.Tx, actor managerActor, f accountFilters, after accountSeek,
 	page accountPage, queryHash [32]byte) (accountPage, accountSeek, error) {
@@ -361,11 +369,10 @@ func readAccountDetail(ctx context.Context, db accountScopeReader, id uuid.UUID,
 	var body json.RawMessage
 	var version int64
 	err := db.QueryRow(ctx, `
-		SELECT `+accountSummaryJSON+` || jsonb_build_object(
+		SELECT `+accountSummaryJSON+` || `+accountLicenseJSON+` || jsonb_build_object(
 			'feedback_product_ids',ARRAY(SELECT product_id FROM platform_manager.widget_feedback WHERE account_id=a.account_id ORDER BY product_id),
             'note',p.note,'region',NULL,'time_zone',i.time_zone,
             'amostart',jsonb_strip_nulls(jsonb_build_object(`+amoStartObservationFields+`,'value',l.observed_at)),
-            'amo_license_status',`+amoLicenseStatusJSON+`,
             'capabilities',$2::jsonb)
 			|| jsonb_strip_nulls(jsonb_build_object('identity_observed_at',i.observed_at,
                 'technical_tariff',(SELECT t.numeric_value=$3 FROM platform_manager.account_tariff_fields t
@@ -379,9 +386,7 @@ func readAccountDetail(ctx context.Context, db accountScopeReader, id uuid.UUID,
                      'changed_at',r.changed_at,'state','revoked') FROM platform_manager.account_subscription_revisions r
                      WHERE r.account_id=a.account_id AND action='revoke' ORDER BY version DESC LIMIT 1))),
 			COALESCE(p.version,1)
-		FROM platform_manager.visible_accounts a `+accountObservationJoins+accountLicenseEvidenceJoins+`
-        CROSS JOIN (SELECT transaction_timestamp() AS as_of) license_clock
-        `+accountLicenseStatusJoin+` WHERE a.account_id=$1`, id, actions, technicalAccountTariffID).Scan(&body, &version)
+		FROM platform_manager.visible_accounts a `+accountObservationJoins+accountLicenseTermsJoins+` WHERE a.account_id=$1`, id, actions, technicalAccountTariffID).Scan(&body, &version)
 	return body, version, accountReadError(err)
 }
 

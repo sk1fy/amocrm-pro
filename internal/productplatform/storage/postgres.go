@@ -91,6 +91,7 @@ func CheckManager(ctx context.Context, pool *pgxpool.Pool) error {
 		CROSS JOIN platform_manager.commands c
 		CROSS JOIN platform_manager.account_portraits pt
 		CROSS JOIN platform_manager.portrait_niches n
+		CROSS JOIN platform_manager.portrait_mark_changes pm
 		CROSS JOIN platform_manager.portrait_niche_revision nr
 		CROSS JOIN platform_manager.portrait_template t
 		CROSS JOIN platform_manager.portrait_audit_dates ad

@@ -1,6 +1,7 @@
 package productplatform
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -44,6 +45,8 @@ func TestAmoLicenseTrialUsesProviderTimeAndIndependentPaymentEvidence(t *testing
 	defer jobs.Close()
 	pilot := managerPilot{ctx: ctx, owner: owner}
 	pilot.fixture(t)
+	_, err = owner.Exec(ctx, `DELETE FROM platform_jobs.jobs WHERE kind='accounts.refresh' AND payload->>'component'='amostart'`)
+	mustManager(t, err)
 	store := NewLifecycleStore(jobs)
 	scope := wire.ActivationScope{Installation: pilot.installation, Integration: pilot.integration,
 		Account: 9007199254740993, Generation: 1, AuthorizationSequence: 1}
@@ -88,6 +91,41 @@ func TestAmoLicenseTrialUsesProviderTimeAndIndependentPaymentEvidence(t *testing
 		}
 		mustManager(t, tx.Commit(ctx))
 	}
+	assertDirectory := func(group, from, to string, count int, status, date string) {
+		t.Helper()
+		filter := accountFilters{Limit: 25, Sort: "amo_account_id", Q: "9007199254740993",
+			DataGroup: group, LicenseFrom: from, LicenseTo: to}
+		page, _, err := (managerStore{pool: jobs}).listAccounts(ctx, managerActor{}, filter, accountSeek{})
+		mustManager(t, err)
+		if page.Summary.Total != count || len(page.Items) != count {
+			t.Fatalf("directory filter %+v returned %d, want %d", filter, page.Summary.Total, count)
+		}
+		if count != 1 {
+			return
+		}
+		type projection struct {
+			License licenseStatus   `json:"amo_license_status"`
+			EndsOn  string          `json:"license_ends_on"`
+			Source  json.RawMessage `json:"license"`
+		}
+		var listed, detail projection
+		mustManager(t, json.Unmarshal(page.Items[0], &listed))
+		raw, _, err := readAccountDetail(ctx, jobs, account, []accountCapability{})
+		mustManager(t, err)
+		mustManager(t, json.Unmarshal(raw, &detail))
+		if date == "" && (bytes.Contains(page.Items[0], []byte(`"license_ends_on"`)) ||
+			bytes.Contains(raw, []byte(`"license_ends_on"`))) {
+			t.Fatalf("list or detail serialized an unavailable calendar date")
+		}
+		if listed.License.State != status || listed.EndsOn != date || listed.License != detail.License ||
+			listed.EndsOn != detail.EndsOn || string(listed.Source) != string(detail.Source) {
+			t.Fatalf("inconsistent projection: list=%+v detail=%+v", listed, detail)
+		}
+		if group != "" && (page.Summary.Overview[group].Total != 1 ||
+			page.Summary.Overview[group].ByClassification["unclassified"] != 1) {
+			t.Fatalf("directory and overview disagree: %+v", page.Summary)
+		}
+	}
 	noDate := time.Time{}
 	previousDay := deadline.Add(-time.Hour)
 	submit(previousDay, wire.AccountLicenseHints{TrialEnd: new(deadline.Unix())})
@@ -96,12 +134,19 @@ func TestAmoLicenseTrialUsesProviderTimeAndIndependentPaymentEvidence(t *testing
 	submit(previousDay.Add(2*time.Minute), wire.AccountLicenseHints{PayType: new("TRIAL")})
 	assertStatus(deadline.Add(-time.Microsecond), "trial", "widget", deadline)
 	assertStatus(deadline, "expired_pending", "widget", deadline)
+	deadlineDay := deadline.In(pilot.zone).Format(time.DateOnly)
+	assertDirectory("expired", deadlineDay, deadlineDay, 1, "expired_pending", deadlineDay)
+	assertDirectory("trial", "", "", 0, "", "")
+	assertDirectory("", deadline.In(pilot.zone).AddDate(0, 0, 1).Format(time.DateOnly), "", 0, "", "")
 
 	// A fresh response covering only the current trial cannot establish payment.
 	extended := deadline.Add(4 * time.Hour)
 	submit(deadline.Add(time.Minute), wire.AccountLicenseHints{TrialEnd: new(extended.Unix())})
 	observePayment(deadline.Add(2*time.Minute), extended)
 	assertStatus(deadline.Add(3*time.Minute), "trial", "widget", extended)
+	extendedDay := extended.In(pilot.zone).Format(time.DateOnly)
+	assertDirectory("trial", extendedDay, extendedDay, 1, "trial", extendedDay)
+	assertDirectory("expired", "", "", 0, "", "")
 	observePayment(deadline.Add(3*time.Minute), extended.Add(48*time.Hour))
 	submit(deadline.Add(4*time.Minute), wire.AccountLicenseHints{PayType: new("trial"), TrialEnd: new(extended.Unix())})
 	assertStatus(deadline.Add(4*time.Minute), "paid", "amostart", noDate)
@@ -162,6 +207,13 @@ func TestAmoLicenseTrialUsesProviderTimeAndIndependentPaymentEvidence(t *testing
 	// A newer lookup returning an expired license does not resolve the report.
 	observePayment(deadline.Add(12*time.Minute), deadline.In(pilot.zone).AddDate(0, 0, -1))
 	assertStatus(deadline.Add(12*time.Minute), "unknown", "", noDate)
+	paidExpiry := deadline.In(pilot.zone).AddDate(0, 0, -1).Format(time.DateOnly)
+	assertDirectory("expired", "", "", 1, "unknown", paidExpiry)
+	_, err = owner.Exec(ctx, `UPDATE platform_manager.account_amostart_licenses
+		SET observed_at=statement_timestamp()-interval '25 hours' WHERE account_id=$1`, account)
+	mustManager(t, err)
+	assertDirectory("expired", "", "", 0, "", "")
+	assertDirectory("", paidExpiry, paidExpiry, 1, "unknown", paidExpiry)
 
 	// The earlier scoped evidence keeps the next confirmation due even after it clears.
 	for i := range 2 {
@@ -220,4 +272,24 @@ func TestAmoLicenseTrialUsesProviderTimeAndIndependentPaymentEvidence(t *testing
 	observePayment(paidDay.Add(8*time.Hour), paidDay)
 	assertStatus(nextDay.Add(-time.Microsecond), "paid", "amostart", noDate)
 	assertStatus(nextDay, "unknown", "", noDate)
+
+	// The latest accepted UTC timestamp belongs to year 10000 in Moscow.
+	const lastUTCSecond = 253402300799
+	at := nextDay.Add(time.Minute)
+	submit(at, wire.AccountLicenseHints{PayType: new("trial"), TrialEnd: new(int64(lastUTCSecond))})
+	assertStatus(at, "trial", "widget", time.Unix(lastUTCSecond, 0))
+	assertDirectory("trial", "", "", 1, "trial", "")
+	assertDirectory("trial", "", "9999-12-31", 0, "", "")
+
+	moscowTx, err := jobs.Begin(ctx)
+	mustManager(t, err)
+	defer moscowTx.Rollback(ctx)
+	_, err = moscowTx.Exec(ctx, `SET LOCAL TIME ZONE 'Europe/Moscow'`)
+	mustManager(t, err)
+	moscowBody, _, err := readAccountDetail(ctx, moscowTx, account, []accountCapability{})
+	mustManager(t, err)
+	if !bytes.Contains(moscowBody, []byte(`"trial_end": "9999-12-31T23:59:59Z"`)) ||
+		bytes.Contains(moscowBody, []byte(`"license_ends_on"`)) {
+		t.Fatalf("Moscow database session changed the accepted UTC evidence: %s", moscowBody)
+	}
 }

@@ -23,6 +23,8 @@ const (
 	portraitTextArrayField
 	portraitManualField
 	portraitTopicField
+	portraitDateField
+	portraitSearchTextField
 )
 
 type portraitField struct {
@@ -52,11 +54,13 @@ func portraitFieldID(key string) uuid.UUID {
 
 var portraitFields = func() map[uuid.UUID]portraitField {
 	fields := map[uuid.UUID]portraitField{
-		portraitFieldID("niche_id"):       {portraitUUIDField, "pf.niche_id"},
-		portraitFieldID("site"):           {portraitTextField, "pf.site"},
-		portraitFieldID("rating"):         {portraitRatingField, "pf.rating"},
-		portraitFieldID("work_types"):     {portraitTextArrayField, "pf.work_types"},
-		portraitFieldID("customer_types"): {portraitTextArrayField, "pf.customer_types"},
+		portraitFieldID("niche_id"):           {portraitUUIDField, "pf.niche_id"},
+		portraitFieldID("site"):               {portraitTextField, "pf.site"},
+		portraitFieldID("rating"):             {portraitRatingField, "pf.rating"},
+		portraitFieldID("work_types"):         {portraitTextArrayField, "pf.work_types"},
+		portraitFieldID("customer_types"):     {portraitTextArrayField, "pf.customer_types"},
+		portraitFieldID("mark_or_audit_date"): {Kind: portraitDateField},
+		portraitFieldID("search_text"):        {Kind: portraitSearchTextField},
 	}
 	for _, id := range portraitManualSignalIDs {
 		fields[id] = portraitField{Kind: portraitManualField}
@@ -82,6 +86,11 @@ type portraitPredicate struct {
 	FieldID uuid.UUID `json:"field_id"`
 	Op      string    `json:"op"`
 	Value   any       `json:"value"`
+}
+
+type portraitDateRange struct {
+	From string `json:"from,omitempty"`
+	To   string `json:"to,omitempty"`
 }
 
 func (m managerHTTP) searchPortraitAccounts(w http.ResponseWriter, r *http.Request, env managerEnvelope) {
@@ -180,6 +189,26 @@ func parsePortraitPredicate(raw []byte) (portraitPredicate, error) {
 	if kind == 0 {
 		kind = portraitTopicField
 	}
+	switch kind {
+	case portraitDateField:
+		if predicate.Op != "between" {
+			return predicate, errManagerInput
+		}
+		predicate.Value, err = parsePortraitDateRange(fields["value"])
+		return predicate, err
+	case portraitSearchTextField:
+		if predicate.Op != "contains" {
+			return predicate, errManagerInput
+		}
+		predicate.Value, err = portraitOperand(false, fields["value"], func(value string) (string, error) {
+			value = strings.TrimSpace(value)
+			if !managerText(value, 1, 200) {
+				return "", errManagerInput
+			}
+			return value, nil
+		})
+		return predicate, err
+	}
 	switch predicate.Op {
 	case "exists":
 		exists := true
@@ -198,6 +227,26 @@ func parsePortraitPredicate(raw []byte) (portraitPredicate, error) {
 	}
 	predicate.Value, err = parsePortraitFilterValue(kind, predicate.Op == "in", fields["value"])
 	return predicate, err
+}
+
+func parsePortraitDateRange(raw json.RawMessage) (portraitDateRange, error) {
+	var interval portraitDateRange
+	fields, err := portraitObject(raw, "from", "to")
+	if err != nil || len(fields) == 0 {
+		return interval, errManagerInput
+	}
+	if ok, err := portraitMember(fields, "from", &interval.From, false); err != nil ||
+		ok && validateAccountDate(interval.From) != nil {
+		return interval, errManagerInput
+	}
+	if ok, err := portraitMember(fields, "to", &interval.To, false); err != nil ||
+		ok && validateAccountDate(interval.To) != nil {
+		return interval, errManagerInput
+	}
+	if accountDateRangeReversed(interval.From, interval.To) {
+		return interval, errManagerInput
+	}
+	return interval, nil
 }
 
 func parsePortraitFilterValue(kind portraitFieldKind, list bool, raw json.RawMessage) (any, error) {
@@ -297,6 +346,36 @@ func (b *portraitFilterSQL) node(f portraitFilter) (string, error) {
 func (b *portraitFilterSQL) predicate(p portraitPredicate) (string, error) {
 	field := portraitFixedField(p.FieldID)
 	switch field.Kind {
+	case portraitDateField:
+		interval := p.Value.(portraitDateRange)
+		from := "NULLIF(" + b.parameter(interval.From) + "::text,'')::date"
+		to := "NULLIF(" + b.parameter(interval.To) + "::text,'')::date"
+		return `(EXISTS (
+			SELECT FROM platform_manager.portrait_audit_dates d WHERE d.account_id=a.account_id
+				AND (` + from + ` IS NULL OR d.audit_date>=` + from + `)
+				AND (` + to + ` IS NULL OR d.audit_date<=` + to + `)
+		) OR EXISTS (
+			SELECT FROM platform_manager.portrait_mark_changes m WHERE m.account_id=a.account_id
+				AND (` + from + ` IS NULL OR m.occurred_at>=(` + from + `::timestamp AT TIME ZONE 'Europe/Moscow'))
+				AND (` + to + ` IS NULL OR m.occurred_at<((` + to + `+1)::timestamp AT TIME ZONE 'Europe/Moscow'))
+		))`, nil
+	case portraitSearchTextField:
+		term := "lower(" + b.parameter(p.Value) + "::text)"
+		return `(EXISTS (
+			SELECT FROM unnest(ARRAY[p.note,pf.site] || COALESCE(pf.work_types,ARRAY[]::text[])
+				|| COALESCE(pf.customer_types,ARRAY[]::text[])) AS fields(value)
+			WHERE strpos(lower(fields.value),` + term + `)>0
+		) OR EXISTS (
+			SELECT FROM platform_manager.portrait_niches n WHERE n.id=pf.niche_id
+				AND strpos(lower(n.name),` + term + `)>0
+		) OR EXISTS (
+			SELECT FROM platform_manager.portrait_template t
+			CROSS JOIN LATERAL jsonb_array_elements(t.topics) AS topic(value)
+			WHERE strpos(lower(pf.topic_notes ->> (topic.value ->> 'id')),` + term + `)>0
+		) OR EXISTS (
+			SELECT FROM platform_manager.portrait_audit_dates d WHERE d.account_id=a.account_id
+				AND strpos(lower(d.note),` + term + `)>0
+		))`, nil
 	case portraitManualField:
 		field.Expression = "((pf.maturity ->> " + b.parameter(p.FieldID.String()) + "::text)::boolean)"
 	case 0:
