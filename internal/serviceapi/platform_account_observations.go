@@ -103,3 +103,11 @@ type AccountObservation struct {
 type CoreAccountObservations interface {
 	ObserveAccount(context.Context, AccountObservationScope, AccountObservationComponent) (AccountObservation, error)
 }
+
+// ObservedMarketInstallations lists public account installations and explicit visibility exclusions.
+type ObservedMarketInstallations struct {
+	Active   ObservedAmoMarket
+	Excluded []string
+}
+
+func (ObservedMarketInstallations) isAccountObservation() {}

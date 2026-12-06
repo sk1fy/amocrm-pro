@@ -446,6 +446,8 @@ type AmoMarketObservation struct {
 	state                      protoimpl.MessageState `protogen:"open.v1"`
 	Active                     map[string]bool        `protobuf:"bytes,1,rep,name=active,proto3" json:"active,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"` // Explicit observations for requested public codes.
 	MarketInstallationsChecked bool                   `protobuf:"varint,2,opt,name=market_installations_checked,json=marketInstallationsChecked,proto3" json:"market_installations_checked,omitempty"`
+	ExcludedCodes              []string               `protobuf:"bytes,3,rep,name=excluded_codes,json=excludedCodes,proto3" json:"excluded_codes,omitempty"`
+	VisibilityChecked          bool                   `protobuf:"varint,4,opt,name=visibility_checked,json=visibilityChecked,proto3" json:"visibility_checked,omitempty"`
 	unknownFields              protoimpl.UnknownFields
 	sizeCache                  protoimpl.SizeCache
 }
@@ -490,6 +492,20 @@ func (x *AmoMarketObservation) GetActive() map[string]bool {
 func (x *AmoMarketObservation) GetMarketInstallationsChecked() bool {
 	if x != nil {
 		return x.MarketInstallationsChecked
+	}
+	return false
+}
+
+func (x *AmoMarketObservation) GetExcludedCodes() []string {
+	if x != nil {
+		return x.ExcludedCodes
+	}
+	return nil
+}
+
+func (x *AmoMarketObservation) GetVisibilityChecked() bool {
+	if x != nil {
+		return x.VisibilityChecked
 	}
 	return false
 }
@@ -1210,10 +1226,12 @@ const file_api_proto_platform_v1_proto_rawDesc = "" +
 	"\x17ObserveAmoMarketRequest\x12?\n" +
 	"\x05scope\x18\x01 \x01(\v2).amocrm.platform.v1.ObserveAccountRequestR\x05scope\x12!\n" +
 	"\fpublic_codes\x18\x02 \x03(\tR\vpublicCodes\x12@\n" +
-	"\x1cinclude_market_installations\x18\x03 \x01(\bR\x1aincludeMarketInstallations\"\xe1\x01\n" +
+	"\x1cinclude_market_installations\x18\x03 \x01(\bR\x1aincludeMarketInstallations\"\xb7\x02\n" +
 	"\x14AmoMarketObservation\x12L\n" +
 	"\x06active\x18\x01 \x03(\v24.amocrm.platform.v1.AmoMarketObservation.ActiveEntryR\x06active\x12@\n" +
-	"\x1cmarket_installations_checked\x18\x02 \x01(\bR\x1amarketInstallationsChecked\x1a9\n" +
+	"\x1cmarket_installations_checked\x18\x02 \x01(\bR\x1amarketInstallationsChecked\x12%\n" +
+	"\x0eexcluded_codes\x18\x03 \x03(\tR\rexcludedCodes\x12-\n" +
+	"\x12visibility_checked\x18\x04 \x01(\bR\x11visibilityChecked\x1a9\n" +
 	"\vActiveEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\bR\x05value:\x028\x01\"\xc9\x03\n" +

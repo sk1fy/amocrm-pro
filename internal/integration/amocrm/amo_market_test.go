@@ -1,14 +1,15 @@
 package amocrm
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/sk1fy/amocrm-pro/internal/serviceapi"
 )
 
 func TestObserveAmoMarketConfirmsOnlyExplicitPublicFactsFromCompletePages(t *testing.T) {
@@ -92,9 +93,9 @@ func TestObserveAmoMarketConfirmsOnlyExplicitPublicFactsFromCompletePages(t *tes
 	}
 }
 
-func TestReconcileMarketInstallationsUsesStorefrontAndExcludesPrivate(t *testing.T) {
+func TestObserveMarketInstallationsUsesStorefrontAndExcludesPrivate(t *testing.T) {
 	client := observationTestClient(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.RequestURI() != ownMarketPath || r.Header.Get("X-Requested-With") != "XMLHttpRequest" {
+		if r.URL.Path != ownMarketPath || r.Header.Get("X-Requested-With") != "XMLHttpRequest" {
 			t.Errorf("unexpected request %s", r.URL.RequestURI())
 			w.WriteHeader(http.StatusBadRequest)
 			return
@@ -106,13 +107,41 @@ func TestReconcileMarketInstallationsUsesStorefrontAndExcludesPrivate(t *testing
 			"four":{"code":"removed","type":"widget","is_private":false,"active":false,"status":"install"}
 		}}`)
 	})
-	states := serviceapi.ObservedAmoMarket{"private": true, "removed": true, "v4-only": true}
 	codes := []string{"storefront", "private", "removed", "v4-only"}
-	if err := client.ReconcileMarketInstallations(t.Context(), uuid.New(), codes, states); err != nil {
+	result, err := client.ObserveMarketInstallations(t.Context(), uuid.New(), codes)
+	if err != nil {
 		t.Fatal(err)
 	}
-	removed, seen := states["removed"]
-	if len(states) != 3 || !states["storefront"] || !states["v4-only"] || !seen || removed {
-		t.Fatalf("unexpected reconciled installation states: %v", states)
+	if len(result.Active) != 1 || !result.Active["storefront"] || !slices.Equal(result.Excluded, []string{"private"}) {
+		t.Fatalf("unexpected storefront result: %+v", result)
+	}
+}
+
+func TestObserveMarketInstallationsPagination(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		count    int
+		repeated bool
+	}{{"reported total", 20, false}, {"no reported total", 0, false}, {"repeated response", 20, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			client := observationTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				offset := r.URL.Query().Get("offset")
+				rows := make([]map[string]any, 0, 19)
+				if offset == "0" || tc.repeated {
+					for i := 0; i < 19; i++ {
+						rows = append(rows, map[string]any{"code": fmt.Sprintf("private-%d", i), "type": "widget", "is_private": true})
+					}
+				} else if offset == "19" {
+					rows = append(rows, map[string]any{"code": "found", "type": "widget", "is_private": false, "status": "installed", "active": true})
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"count": tc.count, "integrations": rows})
+			})
+			result, err := client.ObserveMarketInstallations(t.Context(), uuid.New(), []string{"found"})
+			if calls != 2 || tc.repeated && (err == nil || result.Active != nil) || !tc.repeated && (err != nil || !result.Active["found"]) {
+				t.Fatalf("calls=%d, result=%+v, error=%v", calls, result, err)
+			}
+		})
 	}
 }

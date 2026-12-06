@@ -73,20 +73,15 @@ func ParseAmoMarketConfig(accounts, registry string) (*AmoMarketConfig, error) {
 	if accounts == "" && registry == "" {
 		return nil, nil
 	}
-	out := &AmoMarketConfig{widgets: make(map[string]marketWidget), verifiedRemovals: make(map[string]bool)}
-	invalid := errors.New("invalid Platform amoMarket account scope or public catalogue")
-	if len(accounts) > 4096 || len(registry) > marketRegistryMaxBytes {
-		return nil, invalid
+	out, err := parseAmoMarketAccounts(accounts)
+	if err != nil {
+		return nil, err
 	}
-	out.allAccounts = accounts == "all-eligible"
-	if !out.allAccounts {
-		for _, raw := range strings.Split(accounts, ",") {
-			id, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
-			if err != nil || id < 1 || slices.Contains(out.accounts, id) {
-				return nil, invalid
-			}
-			out.accounts = append(out.accounts, id)
-		}
+	out.widgets = make(map[string]marketWidget)
+	out.verifiedRemovals = make(map[string]bool)
+	invalid := errors.New("invalid Platform amoMarket public catalogue")
+	if len(registry) > marketRegistryMaxBytes {
+		return nil, invalid
 	}
 	var input struct {
 		Version string `json:"version"`
@@ -126,6 +121,25 @@ func ParseAmoMarketConfig(accounts, registry string) (*AmoMarketConfig, error) {
 	return out, nil
 }
 
+func parseAmoMarketAccounts(accounts string) (*AmoMarketConfig, error) {
+	out := &AmoMarketConfig{}
+	invalid := errors.New("invalid Platform amoMarket account scope")
+	if len(accounts) > 4096 {
+		return nil, invalid
+	}
+	out.allAccounts = accounts == "all-eligible"
+	if !out.allAccounts {
+		for _, raw := range strings.Split(accounts, ",") {
+			id, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+			if err != nil || id < 1 || slices.Contains(out.accounts, id) {
+				return nil, invalid
+			}
+			out.accounts = append(out.accounts, id)
+		}
+	}
+	return out, nil
+}
+
 const marketRegistryMaxBytes = 2 << 20
 
 type amoMarketCatalogFile struct {
@@ -138,17 +152,20 @@ type amoMarketCatalogFile struct {
 
 func LoadAmoMarketConfig(accounts, registry, path string) (*AmoMarketConfig, error) {
 	if path == "" {
+		if accounts == "all-eligible" {
+			return nil, errors.New("all-eligible amoMarket scope requires a catalogue file")
+		}
 		return ParseAmoMarketConfig(accounts, registry)
 	}
 	if registry != "" {
 		return nil, errors.New("configure only one amoMarket catalogue source")
 	}
-	file := &amoMarketCatalogFile{path: path, accounts: accounts}
-	initial, err := file.load()
+	config, err := parseAmoMarketAccounts(accounts)
 	if err != nil {
 		return nil, err
 	}
-	return &AmoMarketConfig{accounts: initial.accounts, allAccounts: initial.allAccounts, catalog: file}, nil
+	config.catalog = &amoMarketCatalogFile{path: path, accounts: accounts}
+	return config, nil
 }
 
 func (f *amoMarketCatalogFile) load() (*AmoMarketConfig, error) {
@@ -175,6 +192,8 @@ func (f *amoMarketCatalogFile) load() (*AmoMarketConfig, error) {
 	if err != nil {
 		return nil, err
 	}
+	// A catalogue row does not establish how a confirmed disconnection is reported.
+	clear(parsed.verifiedRemovals)
 	parsed.catalog = f
 	f.info, f.registry = info, parsed
 	return parsed, nil
@@ -202,6 +221,10 @@ func (c *AmoMarketConfig) accountIDs() []int64 {
 	return c.accounts
 }
 
+func (c *AmoMarketConfig) russianOnly() bool {
+	return c != nil && (c.catalog != nil || c.allAccounts)
+}
+
 func (c *AmoMarketConfig) allowed(id int64) bool {
 	return c != nil && (c.allAccounts || slices.Contains(c.accounts, id))
 }
@@ -212,6 +235,7 @@ func (o *AccountObserver) SetAmoMarket(config *AmoMarketConfig) {
 
 type marketObservation struct {
 	active   map[string]bool
+	excluded []string
 	registry *AmoMarketConfig
 }
 
@@ -219,21 +243,23 @@ type amoMarketGateway interface {
 	ObserveAmoMarket(context.Context, *platformpb.ObserveAmoMarketRequest, ...grpc.CallOption) (*platformpb.AccountObservation, error)
 }
 
-func amoMarketSource(ctx context.Context, db accountScopeReader, account uuid.UUID) (sourceScope, error) {
+func amoMarketSource(ctx context.Context, db accountScopeReader, account uuid.UUID, russianOnly bool) (sourceScope, error) {
 	var scope sourceScope
 	err := db.QueryRow(ctx, `
 		SELECT amo_account_id,installation_id,integration_id,generation,authorization_sequence
 		FROM platform_manager.account_read_sources m
 		WHERE account_id=$1 AND NOT observation_only
+		AND (NOT $2 OR EXISTS(SELECT FROM platform_manager.account_identities ai
+		    WHERE ai.account_id=m.account_id AND ai.current_domain LIKE '%.amocrm.ru'))
 		AND NOT EXISTS(SELECT FROM platform_manager.account_profiles p WHERE p.account_id=m.account_id AND p.classification='Запрет работы')
-		ORDER BY installation_id LIMIT 1`, account).
+		ORDER BY installation_id LIMIT 1`, account, russianOnly).
 		Scan(&scope.AmoAccount, &scope.Installation, &scope.Integration, &scope.Generation, &scope.AuthorizationSequence)
 	return scope, err
 }
 
 func (o *AccountObserver) readAmoMarket(ctx context.Context, account uuid.UUID) (sourceScope, accountObservation, queue.Outcome) {
 	var obs accountObservation
-	scope, err := amoMarketSource(ctx, o.pool, account)
+	scope, err := amoMarketSource(ctx, o.pool, account, o.market.russianOnly())
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return scope, obs, o.missingSource(ctx, account)
@@ -261,7 +287,7 @@ func (o *AccountObserver) readAmoMarket(ctx context.Context, account uuid.UUID) 
 		return scope, obs, accountGatewayOutcome(err)
 	}
 	at, result := response.GetObservedAt(), response.GetAmoMarket()
-	if at.CheckValid() != nil || result == nil || market.catalog != nil && !result.GetMarketInstallationsChecked() || at.AsTime().Year() < 2000 ||
+	if at.CheckValid() != nil || result == nil || market.catalog != nil && (!result.GetMarketInstallationsChecked() || !result.GetVisibilityChecked()) || at.AsTime().Year() < 2000 ||
 		at.AsTime().After(time.Now().Add(time.Minute)) || len(result.Active) > len(market.codes) {
 		return scope, obs, queue.Outcome{FailureCode: "source_incomplete", Retry: true}
 	}
@@ -270,8 +296,17 @@ func (o *AccountObserver) readAmoMarket(ctx context.Context, account uuid.UUID) 
 			return scope, obs, queue.Outcome{FailureCode: "source_incomplete", Retry: true}
 		}
 	}
+	seenExcluded := make(map[string]bool, len(result.ExcludedCodes))
+	for _, code := range result.ExcludedCodes {
+		_, approved := market.widgets[code]
+		_, observed := result.Active[code]
+		if !approved || observed || seenExcluded[code] {
+			return scope, obs, queue.Outcome{FailureCode: "source_incomplete", Retry: true}
+		}
+		seenExcluded[code] = true
+	}
 	obs.At = at.AsTime().Truncate(time.Microsecond)
-	obs.AmoMarket = &marketObservation{active: result.Active, registry: market}
+	obs.AmoMarket = &marketObservation{active: result.Active, excluded: result.ExcludedCodes, registry: market}
 	return scope, obs, queue.Outcome{}
 }
 
@@ -299,16 +334,17 @@ type marketFact struct {
 }
 
 type marketSnapshot struct {
-	ID          uuid.UUID    `json:"id"`
-	Position    string       `json:"position"`
-	Account     uuid.UUID    `json:"account_id"`
-	AmoAccount  string       `json:"amo_account_id"`
-	Name        string       `json:"name"`
-	Domain      string       `json:"domain"`
-	ObservedAt  time.Time    `json:"observed_at"`
-	SourceEpoch string       `json:"source_epoch"`
-	Coverage    string       `json:"coverage"`
-	Facts       []marketFact `json:"facts"`
+	ID            uuid.UUID    `json:"id"`
+	Position      string       `json:"position"`
+	Account       uuid.UUID    `json:"account_id"`
+	AmoAccount    string       `json:"amo_account_id"`
+	Name          string       `json:"name"`
+	Domain        string       `json:"domain"`
+	ObservedAt    time.Time    `json:"observed_at"`
+	SourceEpoch   string       `json:"source_epoch"`
+	Coverage      string       `json:"coverage"`
+	Facts         []marketFact `json:"facts"`
+	ExcludedCodes []string     `json:"excluded_codes,omitempty"`
 }
 
 func publishAmoMarket(ctx context.Context, tx pgx.Tx, account uuid.UUID, scope sourceScope, obs accountObservation) (queue.Outcome, error) {
@@ -325,7 +361,7 @@ func publishAmoMarket(ctx context.Context, tx pgx.Tx, account uuid.UUID, scope s
 		ID: uuid.New(), Account: account, AmoAccount: strconv.FormatInt(scope.AmoAccount, 10), ObservedAt: obs.At,
 		SourceEpoch: fmt.Sprintf("%x", source), Coverage: registry.coverage,
 	}
-	err = tx.QueryRow(ctx, `SELECT current_domain, display_name FROM platform_manager.account_identities WHERE account_id=$1`, account).
+	err = tx.QueryRow(ctx, `SELECT current_domain, display_name FROM platform_manager.account_identities WHERE account_id=$1 FOR SHARE`, account).
 		Scan(&snapshot.Domain, &snapshot.Name)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return queue.Outcome{FailureCode: "market_account_identity_unavailable", Retry: true}, nil
@@ -333,7 +369,7 @@ func publishAmoMarket(ctx context.Context, tx pgx.Tx, account uuid.UUID, scope s
 	if err != nil {
 		return queue.Outcome{}, err
 	}
-	if !marketDomainPattern.MatchString(snapshot.Domain) {
+	if !marketDomainPattern.MatchString(snapshot.Domain) || registry.russianOnly() && !strings.HasSuffix(snapshot.Domain, ".amocrm.ru") {
 		return queue.Outcome{FailureCode: "market_account_identity_unavailable", Retry: true}, nil
 	}
 	snapshot.Name = marketAccountName(snapshot.Name, snapshot.Domain)
@@ -343,7 +379,9 @@ func publishAmoMarket(ctx context.Context, tx pgx.Tx, account uuid.UUID, scope s
 		return queue.Outcome{}, err
 	}
 	var latest time.Time
-	err = tx.QueryRow(ctx, `SELECT observed_at FROM platform_manager.amo_market_outbox WHERE account_id=$1`, account).Scan(&latest)
+	var priorExcluded []string
+	err = tx.QueryRow(ctx, `SELECT observed_at, COALESCE(snapshot->'excluded_codes','[]'::jsonb)
+		FROM platform_manager.amo_market_outbox WHERE account_id=$1`, account).Scan(&latest, &priorExcluded)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return queue.Outcome{}, err
 	}
@@ -377,13 +415,29 @@ func publishAmoMarket(ctx context.Context, tx pgx.Tx, account uuid.UUID, scope s
 	if err != nil {
 		return queue.Outcome{}, err
 	}
-	snapshot.Facts, err = pgx.AppendRows(make([]marketFact, 0), rows, func(row pgx.CollectableRow) (marketFact, error) {
+	facts, err := pgx.AppendRows(make([]marketFact, 0), rows, func(row pgx.CollectableRow) (marketFact, error) {
 		var fact marketFact
 		err := row.Scan(&fact.Code, &fact.Name, &fact.Category, &fact.Mark, &fact.Active, &fact.FirstSeenAt, &fact.ObservedAt)
 		return fact, err
 	})
 	if err != nil {
 		return queue.Outcome{}, err
+	}
+	excluded := make(map[string]bool, len(priorExcluded)+len(obs.AmoMarket.excluded))
+	for _, code := range priorExcluded {
+		excluded[code] = true
+	}
+	for _, code := range obs.AmoMarket.excluded {
+		excluded[code] = true
+	}
+	snapshot.Facts = make([]marketFact, 0, len(facts))
+	for _, fact := range facts {
+		_, listed := registry.widgets[fact.Code]
+		if registry.catalog != nil && !listed || excluded[fact.Code] && !obs.AmoMarket.active[fact.Code] {
+			snapshot.ExcludedCodes = append(snapshot.ExcludedCodes, fact.Code)
+			continue
+		}
+		snapshot.Facts = append(snapshot.Facts, fact)
 	}
 	var position int64
 	if err := tx.QueryRow(ctx, `SELECT nextval('platform_manager.amo_market_snapshot_position')`).Scan(&position); err != nil {

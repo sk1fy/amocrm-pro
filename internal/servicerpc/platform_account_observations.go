@@ -66,7 +66,11 @@ func (s *platformAccountObservationsServer) observe(ctx context.Context, req *pl
 		}
 		response.Result = &platformpb.AccountObservation_Roster{Roster: roster}
 	case serviceapi.ObservedAmoMarket:
-		response.Result = &platformpb.AccountObservation_AmoMarket{AmoMarket: &platformpb.AmoMarketObservation{Active: observed, MarketInstallationsChecked: includeMarketInstallations}}
+		response.Result = &platformpb.AccountObservation_AmoMarket{AmoMarket: &platformpb.AmoMarketObservation{Active: observed}}
+	case serviceapi.ObservedMarketInstallations:
+		response.Result = &platformpb.AccountObservation_AmoMarket{AmoMarket: &platformpb.AmoMarketObservation{
+			Active: observed.Active, MarketInstallationsChecked: true, ExcludedCodes: observed.Excluded, VisibilityChecked: true,
+		}}
 	case serviceapi.ObservedAccountCallReport:
 		report := &platformpb.AccountCallReport{TimeZone: observed.TimeZone, Months: make([]*platformpb.AccountCallMonth, 0, len(observed.Months))}
 		for _, month := range observed.Months {

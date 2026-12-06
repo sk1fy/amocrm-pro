@@ -201,7 +201,7 @@ func (c *Client) request(
 	if requestBody != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
-	if path == ownMarketPath {
+	if endpoint.Path == ownMarketPath {
 		request.Header.Set("X-Requested-With", "XMLHttpRequest")
 		request.Header.Set("Referer", baseURL.String())
 	}

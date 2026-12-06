@@ -102,7 +102,7 @@ func (c *Client) ObserveAmoMarket(ctx context.Context, installation uuid.UUID, c
 	return nil, ErrIncompleteResponse
 }
 
-const ownMarketPath = "/ajax/settings/widgets/category/own_integrations/1?limit=19&offset=0"
+const ownMarketPath = "/ajax/settings/widgets/category/own_integrations/1"
 
 type ownMarketWidget struct {
 	Code    string `json:"code"`
@@ -112,28 +112,81 @@ type ownMarketWidget struct {
 	Active  *bool  `json:"active"`
 }
 
-// ReconcileMarketInstallations includes installed storefront widgets missing from the v4 widget list.
-func (c *Client) ReconcileMarketInstallations(ctx context.Context, installation uuid.UUID, codes []string, observed serviceapi.ObservedAmoMarket) error {
+func (c *Client) ObserveMarketInstallations(ctx context.Context, installation uuid.UUID, codes []string) (serviceapi.ObservedMarketInstallations, error) {
+	var observation serviceapi.ObservedMarketInstallations
+	if !serviceapi.ValidPublicWidgetCodes(codes) {
+		return observation, ErrIncompleteResponse
+	}
 	access, err := c.tokens.Token(ctx, installation)
 	if err != nil {
-		return err
+		return observation, err
 	}
+	public := make(map[string]bool, len(codes))
+	for _, code := range codes {
+		public[code] = true
+	}
+	observation.Active = make(serviceapi.ObservedAmoMarket)
+	const limit, maxPages = 19, 128
+	seen := make(map[string]bool)
+	total, loaded := -1, 0
+	for page := 0; page < maxPages; page++ {
+		rows, count, err := c.readMarketInstallationsPage(ctx, access, limit, page*limit)
+		if err != nil {
+			return serviceapi.ObservedMarketInstallations{}, err
+		}
+		if total != -1 && total != count || count < 0 || count > maxPages*limit ||
+			page > 0 && len(rows) > limit || count > 0 && (loaded+len(rows) > count || len(rows) == 0) {
+			return serviceapi.ObservedMarketInstallations{}, ErrIncompleteResponse
+		}
+		total = count
+		for _, row := range rows {
+			if row.Code != "" {
+				if seen[row.Code] {
+					return serviceapi.ObservedMarketInstallations{}, ErrIncompleteResponse
+				}
+				seen[row.Code] = true
+			}
+			if !public[row.Code] {
+				continue
+			}
+			switch {
+			case row.Private == nil || *row.Private || row.Type != "widget":
+				observation.Excluded = append(observation.Excluded, row.Code)
+			case row.Status == "installed" && row.Active != nil && *row.Active:
+				observation.Active[row.Code] = true
+			}
+		}
+		loaded += len(rows)
+		// amoCRM also serves a complete unpaginated storefront (count=0,
+		// with more than the requested limit in the first response).
+		if count > 0 && loaded == count || count == 0 && len(rows) != limit {
+			return observation, nil
+		}
+		if len(rows) != limit {
+			return serviceapi.ObservedMarketInstallations{}, ErrIncompleteResponse
+		}
+	}
+	return serviceapi.ObservedMarketInstallations{}, ErrIncompleteResponse
+}
+
+func (c *Client) readMarketInstallationsPage(ctx context.Context, access AccessToken, limit, offset int) ([]ownMarketWidget, int, error) {
 	if err := c.waitBudget(ctx, access); err != nil {
-		return err
+		return nil, 0, err
 	}
-	status, headers, response, err := c.request(ctx, access, http.MethodGet, ownMarketPath, nil)
+	path := fmt.Sprintf("%s?limit=%d&offset=%d", ownMarketPath, limit, offset)
+	status, headers, response, err := c.request(ctx, access, http.MethodGet, path, nil)
 	if err != nil {
-		return err
+		return nil, 0, err
 	}
 	if status != http.StatusOK {
-		return classifyResponse(status, headers, time.Now())
+		return nil, 0, classifyResponse(status, headers, time.Now())
 	}
 	var page struct {
 		Count        *int            `json:"count"`
 		Integrations json.RawMessage `json:"integrations"`
 	}
 	if json.Unmarshal(response, &page) != nil || page.Count == nil || len(page.Integrations) == 0 {
-		return ErrIncompleteResponse
+		return nil, 0, ErrIncompleteResponse
 	}
 	var rows []ownMarketWidget
 	switch page.Integrations[0] {
@@ -146,35 +199,10 @@ func (c *Client) ReconcileMarketInstallations(ctx context.Context, installation 
 			rows = append(rows, row)
 		}
 	default:
-		return ErrIncompleteResponse
+		return nil, 0, ErrIncompleteResponse
 	}
-	if err != nil || *page.Count < 0 || *page.Count > len(rows) {
-		return ErrIncompleteResponse
+	if err != nil {
+		return nil, 0, ErrIncompleteResponse
 	}
-
-	public := make(map[string]bool, len(codes))
-	for _, code := range codes {
-		public[code] = true
-	}
-	seen := make(map[string]bool, len(rows))
-	for _, row := range rows {
-		if !public[row.Code] {
-			continue
-		}
-		if seen[row.Code] {
-			return ErrIncompleteResponse
-		}
-		seen[row.Code] = true
-		switch {
-		case row.Private == nil || *row.Private || row.Type != "widget":
-			delete(observed, row.Code)
-		case row.Status == "installed" && row.Active != nil && *row.Active:
-			observed[row.Code] = true
-		case row.Status == "install" && row.Active != nil && !*row.Active:
-			observed[row.Code] = false
-		default:
-			delete(observed, row.Code)
-		}
-	}
-	return nil
+	return rows, *page.Count, nil
 }

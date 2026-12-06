@@ -32,14 +32,14 @@ var categories = []string{
 }
 
 type entry struct {
-	Code            string `json:"code"`
-	Name            string `json:"name"`
-	Category        string `json:"category"`
-	Mark            string `json:"mark"`
-	RemovalVerified bool   `json:"removal_verified"`
+	Code     string `json:"code"`
+	Name     string `json:"name"`
+	Category string `json:"category"`
+	Mark     string `json:"mark"`
 }
 
 type categoryItem struct {
+	ID       int64  `json:"id"`
 	Code     string `json:"code"`
 	Name     string `json:"name"`
 	Category string `json:"category_code"`
@@ -108,6 +108,7 @@ func readCatalog(ctx context.Context, client *http.Client, token, origin string)
 	for _, category := range categories {
 		const limit = 250
 		expected := -1
+		seen := make(map[string]int)
 		for offset := 0; ; offset += limit {
 			items, count, err := readPage(ctx, client, token, origin, category, limit, offset)
 			if err != nil {
@@ -118,7 +119,19 @@ func readCatalog(ctx context.Context, client *http.Client, token, origin string)
 				return nil, fmt.Errorf("incomplete amoMarket category %s", category)
 			}
 			expected = count
+			progress := false
 			for _, item := range items {
+				key := item.Code
+				if item.ID > 0 {
+					key = strconv.FormatInt(item.ID, 10) + ":" + item.Code
+				}
+				if key != "" {
+					if previous, exists := seen[key]; exists && previous != offset {
+						return nil, fmt.Errorf("amoMarket category %s overlaps an earlier page at offset %d", category, offset)
+					}
+					progress = true
+					seen[key] = offset
+				}
 				if item.Code == "" {
 					continue
 				}
@@ -133,11 +146,14 @@ func readCatalog(ctx context.Context, client *http.Client, token, origin string)
 				if name == "" {
 					name = item.Code
 				}
-				value := entry{Code: item.Code, Name: name, Category: category, Mark: "unknown", RemovalVerified: true}
+				value := entry{Code: item.Code, Name: name, Category: category, Mark: "unknown"}
 				current, exists := approved[item.Code]
 				if !exists || item.Category == category && current.Category != category {
 					approved[item.Code] = value
 				}
+			}
+			if offset > 0 && !progress {
+				return nil, fmt.Errorf("amoMarket category %s did not advance at offset %d", category, offset)
 			}
 			// count controls the offsets and can include entries filtered by amoCRM.
 			if offset+limit >= count {

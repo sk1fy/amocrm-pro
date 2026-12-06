@@ -24,7 +24,7 @@ func TestCatalogRequiresExplicitPublicWidget(t *testing.T) {
 				"2":{"code":"private","name":"Private","is_private":true,"type":"widget"},
 				"3":{"code":"unclassified","name":"Unclassified","type":"widget"},
 				"4":{"code":"external","name":"External","is_private":false,"type":"integration"},
-				"5":{"code":"conflict","name":"Conflict","is_private":false,"type":"widget"}
+				"5":{"id":5,"code":"conflict","name":"Conflict","is_private":false,"type":"widget"}
 			}}`)
 			return
 		}
@@ -34,7 +34,7 @@ func TestCatalogRequiresExplicitPublicWidget(t *testing.T) {
 		}
 		fmt.Fprint(w, `{"count":251,"integrations":[
 			{"code":"public-second","name":"Other","is_private":false,"type":"widget"},
-			{"code":"conflict","name":"Conflict","is_private":true,"type":"widget"}
+			{"id":7,"code":"conflict","name":"Conflict","is_private":true,"type":"widget"}
 		]}`)
 	}))
 	defer server.Close()
@@ -48,5 +48,24 @@ func TestCatalogRequiresExplicitPublicWidget(t *testing.T) {
 	}
 	if !slices.Equal(codes, []string{"public", "public-second"}) {
 		t.Fatalf("unexpected public codes: %v", codes)
+	}
+}
+
+func TestCatalogRejectsOverlappingOffset(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/ajax/settings/widgets/category/telephony/1" {
+			if r.URL.Query().Get("offset") == "0" {
+				fmt.Fprint(w, `{"count":500,"integrations":[{"id":7,"code":"public","name":"Public","is_private":false,"type":"widget"}]}`)
+			} else {
+				fmt.Fprint(w, `{"count":500,"integrations":[{"id":7,"code":"public","name":"Public","is_private":false,"type":"widget"},
+				{"id":8,"code":"another","name":"Another","is_private":false,"type":"widget"}]}`)
+			}
+			return
+		}
+		fmt.Fprint(w, `{"count":0,"integrations":[]}`)
+	}))
+	defer server.Close()
+	if snapshot, err := readCatalog(t.Context(), server.Client(), "fixture", server.URL); err == nil || snapshot != nil {
+		t.Fatalf("published non-advancing catalogue: %v, %v", snapshot, err)
 	}
 }

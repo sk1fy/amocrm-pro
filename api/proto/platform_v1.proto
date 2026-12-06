@@ -68,6 +68,8 @@ message ObserveAmoMarketRequest {
 message AmoMarketObservation {
   map<string, bool> active = 1; // Explicit observations for requested public codes.
   bool market_installations_checked = 2;
+  repeated string excluded_codes = 3;
+  bool visibility_checked = 4;
 }
 
 message AccountObservation {
