@@ -22,19 +22,20 @@ const (
 )
 
 type accountFilters struct {
-	Q, Sort        string
-	Classification []string
-	Product        *uuid.UUID
-	LicenseBefore  *time.Time
-	UsersMin       *int
-	UsersMax       *int
-	Limit          int
-	Portrait       *portraitFilter `json:"-"`
-	DataGroup      string          `json:",omitempty"`
-	Tariff         string          `json:",omitempty"`
-	RenewalChannel string          `json:",omitempty"`
-	LicenseFrom    string          `json:",omitempty"`
-	LicenseTo      string          `json:",omitempty"`
+	Q, Sort           string
+	Classification    []string
+	Product           *uuid.UUID
+	LicenseBefore     *time.Time
+	UsersMin          *int
+	UsersMax          *int
+	Limit             int
+	Portrait          *portraitFilter `json:"-"`
+	DataGroup         string          `json:",omitempty"`
+	Tariff            string          `json:",omitempty"`
+	RenewalChannel    string          `json:",omitempty"`
+	LicenseFrom       string          `json:",omitempty"`
+	LicenseTo         string          `json:",omitempty"`
+	ActivationEpisode *uuid.UUID      `json:",omitempty"`
 }
 
 func (f accountFilters) hash() [32]byte {
@@ -47,11 +48,12 @@ func (f accountFilters) hash() [32]byte {
 }
 
 type accountPage struct {
-	Items      []json.RawMessage `json:"items"`
-	Next       *string           `json:"next_cursor"`
-	SnapshotAt time.Time         `json:"snapshot_at"`
-	QueryHash  string            `json:"query_hash"`
-	Summary    accountSummary    `json:"summary"`
+	Items           []json.RawMessage `json:"items"`
+	Next            *string           `json:"next_cursor"`
+	SnapshotAt      time.Time         `json:"snapshot_at"`
+	QueryHash       string            `json:"query_hash"`
+	Summary         accountSummary    `json:"summary"`
+	ActivationPhone *string           `json:"activation_phone,omitempty"`
 }
 
 type accountSummary struct {
@@ -87,6 +89,11 @@ const rosterObservationFields = `
 	'state',` + rosterObservationState + `,
 	'source','` + crmUsersSource + `',
 	'observed_at',u.observed_at,'fresh_until',u.fresh_until,'evidence_id',u.evidence_id,'error_code',u.failure_code`
+
+const rosterSummaryObservation = `jsonb_strip_nulls(jsonb_build_object(` + rosterObservationFields + `,
+	'value',CASE WHEN u.roster IS NOT NULL THEN jsonb_build_object(
+		'active',u.active_count,'total',jsonb_array_length(u.roster)
+	) END))`
 
 const amoStartObservationFields = `
 	'state',CASE WHEN l.observed_at IS NULL AND (ls.account_id IS NULL OR ls.result_code='amostart_not_configured') THEN 'unsupported'
@@ -217,8 +224,18 @@ func (s managerStore) accountSnapshot(ctx context.Context, actor managerActor, f
 		return page, accountSeek{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	page.ActivationPhone, err = readActivationPhone(ctx, tx, f.ActivationEpisode)
+	if err != nil {
+		return page, accountSeek{}, err
+	}
+	snapshotQueryHash := queryHash
+	if page.ActivationPhone != nil {
+		// Bind only the stored snapshot to the resolved contact. The public
+		// query hash and signed cursor depend on the episode ID, not its phone.
+		snapshotQueryHash = sha256.Sum256(append(queryHash[:], []byte(*page.ActivationPhone)...))
+	}
 	if after.Snapshot != uuid.Nil {
-		return continueAccounts(ctx, tx, actor, f, after, page, queryHash)
+		return continueAccounts(ctx, tx, actor, f, after, page, snapshotQueryHash)
 	}
 	// A concurrent writer changes this row, making a stale repeatable read retry
 	// before its admission count can exceed the database-wide storage bound.
@@ -226,16 +243,29 @@ func (s managerStore) accountSnapshot(ctx context.Context, actor managerActor, f
 		return page, accountSeek{}, err
 	}
 	args := []any{f.Q, f.Classification, f.Product, f.LicenseBefore, f.UsersMin, f.UsersMax, f.DataGroup, f.Tariff, f.RenewalChannel, f.LicenseFrom, f.LicenseTo}
-	from := accountListFrom
-	filterArgs, predicate, err := portraitAccountListPredicate(ctx, tx, f.Portrait, len(args)+2)
+	var activationArgs []any
+	var activationPredicate string
+	if page.ActivationPhone != nil {
+		activationArgs = []any{*page.ActivationPhone}
+		activationPredicate = ` AND a.account_id IN (
+			WITH matching AS MATERIALIZED (
+				SELECT DISTINCT inst.account_id` + visibleActivationContacts + `
+				WHERE contact.phone=$13
+			)
+			SELECT account_id FROM matching
+		)`
+	}
+	filterArgs, predicate, err := portraitAccountListPredicate(ctx, tx, f.Portrait, len(args)+len(activationArgs)+2)
 	if err != nil {
 		return page, accountSeek{}, err
 	}
+	from := accountListJoins
 	if f.Portrait != nil {
-		from = accountListJoins + ` LEFT JOIN platform_manager.account_portraits pf ON pf.account_id=a.account_id ` + accountListWhere + predicate
+		from += ` LEFT JOIN platform_manager.account_portraits pf ON pf.account_id=a.account_id `
 	}
+	from += accountListWhere + activationPredicate + predicate
 	listArgs := func(limitOrSnapshot any) []any {
-		return append(append(args, limitOrSnapshot), filterArgs...)
+		return append(append(append(args, limitOrSnapshot), activationArgs...), filterArgs...)
 	}
 	err = tx.QueryRow(ctx, `
 		SELECT transaction_timestamp(),count(*)::integer
@@ -265,7 +295,7 @@ func (s managerStore) accountSnapshot(ctx context.Context, actor managerActor, f
 		return page, accountSeek{}, tx.Commit(ctx)
 	}
 	snapshot := uuid.New()
-	if err = saveAccountSnapshot(ctx, tx, snapshot, actor, page, queryHash); err != nil {
+	if err = saveAccountSnapshot(ctx, tx, snapshot, actor, page, snapshotQueryHash); err != nil {
 		return page, accountSeek{}, err
 	}
 	_, err = tx.Exec(ctx, `
@@ -305,8 +335,6 @@ func saveAccountSnapshot(ctx context.Context, tx pgx.Tx, id uuid.UUID, actor man
 		queryHash[:], page.SnapshotAt, page.SnapshotAt.Add(managerSnapshotTTL), page.Summary.Total, page.Summary.Overview)
 	return err
 }
-
-const accountListFrom = accountListJoins + accountListWhere
 
 const accountListJoins = `
 	FROM platform_manager.visible_accounts a ` + accountObservationJoins + accountStatusJoin + accountTariffsJoin + accountLicenseTermsJoins
@@ -381,6 +409,7 @@ func readAccountDetailWithReauthorization(ctx context.Context, db accountScopeRe
 		SELECT `+accountSummaryJSON+` || `+accountLicenseJSON+` || jsonb_build_object(
 			'feedback_product_ids',ARRAY(SELECT product_id FROM platform_manager.widget_feedback WHERE account_id=a.account_id ORDER BY product_id),
             'note',p.note,'region',NULL,'time_zone',i.time_zone,
+            'crm_users_summary',`+rosterSummaryObservation+`,
             'amostart',jsonb_strip_nulls(jsonb_build_object(`+amoStartObservationFields+`,'value',l.observed_at)),
             'capabilities',$2::jsonb)
 			|| jsonb_strip_nulls(jsonb_build_object('identity_observed_at',i.observed_at,

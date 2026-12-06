@@ -40,35 +40,36 @@ type installationReview struct {
 }
 
 type managerInstallation struct {
-	TrialExtensionDays int                  `json:"trial_extension_days,omitempty"`
-	WidgetVersion      *string              `json:"widget_version,omitempty"`
-	InstalledBy        *string              `json:"installed_by,omitempty"`
-	ID                 uuid.UUID            `json:"id"`
-	Account            uuid.UUID            `json:"account_id"`
-	AmoAccount         string               `json:"amo_account_id"`
-	Product            uuid.UUID            `json:"product_id"`
-	ProductCode        string               `json:"product_code"`
-	ProductName        string               `json:"product_name"`
-	ProductLine        string               `json:"product_line,omitempty"`
-	AccountDomain      *string              `json:"account_domain,omitempty"`
-	AccountName        *string              `json:"account_name,omitempty"`
-	AccountClass       *string              `json:"account_classification,omitempty"`
-	AccountZone        *string              `json:"account_time_zone,omitempty"`
-	Installation       uuid.UUID            `json:"core_installation_id"`
-	Generation         int64                `json:"generation"`
-	Kind               string               `json:"kind"`
-	InstalledAt        time.Time            `json:"installed_at"`
-	RemovedAt          *time.Time           `json:"removed_at"`
-	LastLifecycle      string               `json:"last_lifecycle_event"`
-	Lifecycle          string               `json:"lifecycle"`
-	Authorization      string               `json:"authorization"`
-	Activation         string               `json:"activation_status"`
-	Review             installationReview   `json:"review"`
-	CRMWorkflow        string               `json:"crm_workflow"`
-	Access             accessState          `json:"access"`
-	Contact            *installationContact `json:"contact,omitempty"`
-	Deal               *installationDeal    `json:"deal,omitempty"`
-	Version            int64                `json:"version"`
+	TrialExtensionDays          int                  `json:"trial_extension_days,omitempty"`
+	WidgetVersion               *string              `json:"widget_version,omitempty"`
+	InstalledBy                 *string              `json:"installed_by,omitempty"`
+	ID                          uuid.UUID            `json:"id"`
+	Account                     uuid.UUID            `json:"account_id"`
+	AmoAccount                  string               `json:"amo_account_id"`
+	Product                     uuid.UUID            `json:"product_id"`
+	ProductCode                 string               `json:"product_code"`
+	ProductName                 string               `json:"product_name"`
+	ProductLine                 string               `json:"product_line,omitempty"`
+	AccountDomain               *string              `json:"account_domain,omitempty"`
+	AccountName                 *string              `json:"account_name,omitempty"`
+	AccountClass                *string              `json:"account_classification,omitempty"`
+	AccountZone                 *string              `json:"account_time_zone,omitempty"`
+	Installation                uuid.UUID            `json:"core_installation_id"`
+	Generation                  int64                `json:"generation"`
+	Kind                        string               `json:"kind"`
+	InstalledAt                 time.Time            `json:"installed_at"`
+	RemovedAt                   *time.Time           `json:"removed_at"`
+	LastLifecycle               string               `json:"last_lifecycle_event"`
+	Lifecycle                   string               `json:"lifecycle"`
+	Authorization               string               `json:"authorization"`
+	Activation                  string               `json:"activation_status"`
+	Review                      installationReview   `json:"review"`
+	CRMWorkflow                 string               `json:"crm_workflow"`
+	Access                      accessState          `json:"access"`
+	Contact                     *installationContact `json:"contact,omitempty"`
+	ActivationPhoneAccountCount *int                 `json:"activation_phone_account_count,omitempty"`
+	Deal                        *installationDeal    `json:"deal,omitempty"`
+	Version                     int64                `json:"version"`
 }
 
 type installationFilters struct {
@@ -294,6 +295,11 @@ func (s managerStore) list(ctx context.Context, actor managerActor, filters inst
 	}
 	page.QueueCounts = &counts
 	page.Items = append(page.Items, items[:min(len(items), filters.Limit)]...)
+	if filters.Account == nil {
+		if err := loadActivationPhoneAccountCounts(ctx, tx, page.Items); err != nil {
+			return page, installationSeek{}, err
+		}
+	}
 	if len(items) <= filters.Limit {
 		return page, installationSeek{}, tx.Commit(ctx)
 	}
@@ -367,6 +373,11 @@ func continueInstallations(ctx context.Context, tx pgx.Tx, actor managerActor, f
 	page.QueueCounts = items[0].QueueCounts
 	for _, item := range items[:min(len(items), filters.Limit)] {
 		page.Items = append(page.Items, item.managerInstallation)
+	}
+	if filters.Account == nil {
+		if err := loadActivationPhoneAccountCounts(ctx, tx, page.Items); err != nil {
+			return page, installationSeek{}, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return page, installationSeek{}, err
