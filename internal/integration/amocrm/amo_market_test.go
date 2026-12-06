@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/sk1fy/amocrm-pro/internal/serviceapi"
 )
 
 func TestObserveAmoMarketConfirmsOnlyExplicitPublicFactsFromCompletePages(t *testing.T) {
@@ -88,5 +89,30 @@ func TestObserveAmoMarketConfirmsOnlyExplicitPublicFactsFromCompletePages(t *tes
 				t.Fatalf("unexpected public facts %v, %v", data, err)
 			}
 		})
+	}
+}
+
+func TestReconcileMarketInstallationsUsesStorefrontAndExcludesPrivate(t *testing.T) {
+	client := observationTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RequestURI() != ownMarketPath || r.Header.Get("X-Requested-With") != "XMLHttpRequest" {
+			t.Errorf("unexpected request %s", r.URL.RequestURI())
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		fmt.Fprint(w, `{"count":0,"integrations":{
+			"one":{"code":"storefront","type":"widget","is_private":false,"active":true,"status":"installed"},
+			"two":{"code":"private","type":"widget","is_private":true,"active":true,"status":"installed"},
+			"three":{"code":"absent-from-catalog","type":"widget","is_private":false,"active":true,"status":"installed"},
+			"four":{"code":"removed","type":"widget","is_private":false,"active":false,"status":"install"}
+		}}`)
+	})
+	states := serviceapi.ObservedAmoMarket{"private": true, "removed": true, "v4-only": true}
+	codes := []string{"storefront", "private", "removed", "v4-only"}
+	if err := client.ReconcileMarketInstallations(t.Context(), uuid.New(), codes, states); err != nil {
+		t.Fatal(err)
+	}
+	removed, seen := states["removed"]
+	if len(states) != 3 || !states["storefront"] || !states["v4-only"] || !seen || removed {
+		t.Fatalf("unexpected reconciled installation states: %v", states)
 	}
 }

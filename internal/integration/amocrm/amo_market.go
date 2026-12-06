@@ -2,8 +2,10 @@ package amocrm
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/sk1fy/amocrm-pro/internal/serviceapi"
@@ -98,4 +100,81 @@ func (c *Client) ObserveAmoMarket(ctx context.Context, installation uuid.UUID, c
 		}
 	}
 	return nil, ErrIncompleteResponse
+}
+
+const ownMarketPath = "/ajax/settings/widgets/category/own_integrations/1?limit=19&offset=0"
+
+type ownMarketWidget struct {
+	Code    string `json:"code"`
+	Type    string `json:"type"`
+	Status  string `json:"status"`
+	Private *bool  `json:"is_private"`
+	Active  *bool  `json:"active"`
+}
+
+// ReconcileMarketInstallations includes installed storefront widgets missing from the v4 widget list.
+func (c *Client) ReconcileMarketInstallations(ctx context.Context, installation uuid.UUID, codes []string, observed serviceapi.ObservedAmoMarket) error {
+	access, err := c.tokens.Token(ctx, installation)
+	if err != nil {
+		return err
+	}
+	if err := c.waitBudget(ctx, access); err != nil {
+		return err
+	}
+	status, headers, response, err := c.request(ctx, access, http.MethodGet, ownMarketPath, nil)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusOK {
+		return classifyResponse(status, headers, time.Now())
+	}
+	var page struct {
+		Count        *int            `json:"count"`
+		Integrations json.RawMessage `json:"integrations"`
+	}
+	if json.Unmarshal(response, &page) != nil || page.Count == nil || len(page.Integrations) == 0 {
+		return ErrIncompleteResponse
+	}
+	var rows []ownMarketWidget
+	switch page.Integrations[0] {
+	case '[':
+		err = json.Unmarshal(page.Integrations, &rows)
+	case '{':
+		var indexed map[string]ownMarketWidget
+		err = json.Unmarshal(page.Integrations, &indexed)
+		for _, row := range indexed {
+			rows = append(rows, row)
+		}
+	default:
+		return ErrIncompleteResponse
+	}
+	if err != nil || *page.Count < 0 || *page.Count > len(rows) {
+		return ErrIncompleteResponse
+	}
+
+	public := make(map[string]bool, len(codes))
+	for _, code := range codes {
+		public[code] = true
+	}
+	seen := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		if !public[row.Code] {
+			continue
+		}
+		if seen[row.Code] {
+			return ErrIncompleteResponse
+		}
+		seen[row.Code] = true
+		switch {
+		case row.Private == nil || *row.Private || row.Type != "widget":
+			delete(observed, row.Code)
+		case row.Status == "installed" && row.Active != nil && *row.Active:
+			observed[row.Code] = true
+		case row.Status == "install" && row.Active != nil && !*row.Active:
+			observed[row.Code] = false
+		default:
+			delete(observed, row.Code)
+		}
+	}
+	return nil
 }

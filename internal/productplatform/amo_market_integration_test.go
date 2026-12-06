@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -38,7 +39,7 @@ func (*marketFixtureGateway) ObserveAccount(context.Context, *pb.ObserveAccountR
 func (g *marketFixtureGateway) ObserveAmoMarket(ctx context.Context, req *pb.ObserveAmoMarketRequest, _ ...grpc.CallOption) (*pb.AccountObservation, error) {
 	if req.Scope.GetAmoAccountId() != 2542 || req.Scope.GetGeneration() == 0 ||
 		req.Scope.GetAuthorizationSequence() == 0 || req.Scope.GetObservationOnly() ||
-		len(req.PublicCodes) != 2 || req.PublicCodes[0] != "fixture-pending" || req.PublicCodes[1] != "fixture-public" {
+		!req.GetIncludeMarketInstallations() || len(req.PublicCodes) != 2 || req.PublicCodes[0] != "fixture-pending" || req.PublicCodes[1] != "fixture-public" {
 		return nil, status.Error(codes.InvalidArgument, "unexpected fixture scope")
 	}
 	g.mu.Lock()
@@ -58,7 +59,7 @@ func (g *marketFixtureGateway) ObserveAmoMarket(ctx context.Context, req *pb.Obs
 		return nil, status.Error(failure, "fixture source failure")
 	}
 	return &pb.AccountObservation{
-		ObservedAt: timestamppb.Now(), Result: &pb.AccountObservation_AmoMarket{AmoMarket: &pb.AmoMarketObservation{Active: active}},
+		ObservedAt: timestamppb.Now(), Result: &pb.AccountObservation_AmoMarket{AmoMarket: &pb.AmoMarketObservation{Active: active, MarketInstallationsChecked: true}},
 	}, nil
 }
 
@@ -87,12 +88,14 @@ func TestPlatformAmoMarketScheduleAndDelivery(t *testing.T) {
 	var account uuid.UUID
 	mustManager(t, owner.QueryRow(ctx, `SELECT id FROM platform_lifecycle.accounts WHERE amo_account_id=2542`).Scan(&account))
 	_, err = owner.Exec(ctx, `INSERT INTO platform_manager.account_identities(account_id,current_domain,display_name,observed_at)
-		VALUES($1,'fixture-market.amocrm.test',$2,now())`, account, strings.Repeat("a", 198)+" \tMore")
+		VALUES($1,'fixture-market.amocrm.ru',$2,now())`, account, strings.Repeat("a", 198)+" \tMore")
 	mustManager(t, err)
 
 	cfg, err := ParseManagerOptions("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8", "UTC")
 	mustManager(t, err)
-	cfg.AmoMarket, err = ParseAmoMarketConfig("2542", `{"version":"fixture-v1","widgets":[{"code":"fixture-public","name":"Public fixture","mark":"partner","removal_verified":true},{"code":"fixture-pending","name":"Unverified fixture","mark":"unknown"}]}`)
+	catalogPath := filepath.Join(t.TempDir(), "catalog.json")
+	mustManager(t, os.WriteFile(catalogPath, []byte(`{"version":"fixture-v1","widgets":[{"code":"fixture-public","name":"Public fixture","mark":"partner","removal_verified":true},{"code":"fixture-pending","name":"Unverified fixture","mark":"unknown"}]}`), 0600))
+	cfg.AmoMarket, err = LoadAmoMarketConfig("all-eligible", "", catalogPath)
 	mustManager(t, err)
 	server := httptest.NewServer(ManagerHandler(jobs, cfg, true))
 	t.Cleanup(server.Close)

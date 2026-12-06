@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -25,6 +27,8 @@ import (
 
 type AmoMarketConfig struct {
 	accounts         []int64
+	allAccounts      bool
+	catalog          *amoMarketCatalogFile
 	coverage         string
 	widgets          map[string]marketWidget
 	verifiedRemovals map[string]bool
@@ -70,16 +74,19 @@ func ParseAmoMarketConfig(accounts, registry string) (*AmoMarketConfig, error) {
 		return nil, nil
 	}
 	out := &AmoMarketConfig{widgets: make(map[string]marketWidget), verifiedRemovals: make(map[string]bool)}
-	invalid := errors.New("invalid Platform amoMarket pilot accounts or public registry")
-	if len(accounts) > 4096 || len(registry) > 65536 {
+	invalid := errors.New("invalid Platform amoMarket account scope or public catalogue")
+	if len(accounts) > 4096 || len(registry) > marketRegistryMaxBytes {
 		return nil, invalid
 	}
-	for _, raw := range strings.Split(accounts, ",") {
-		id, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
-		if err != nil || id < 1 || slices.Contains(out.accounts, id) {
-			return nil, invalid
+	out.allAccounts = accounts == "all-eligible"
+	if !out.allAccounts {
+		for _, raw := range strings.Split(accounts, ",") {
+			id, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+			if err != nil || id < 1 || slices.Contains(out.accounts, id) {
+				return nil, invalid
+			}
+			out.accounts = append(out.accounts, id)
 		}
-		out.accounts = append(out.accounts, id)
 	}
 	var input struct {
 		Version string `json:"version"`
@@ -119,6 +126,75 @@ func ParseAmoMarketConfig(accounts, registry string) (*AmoMarketConfig, error) {
 	return out, nil
 }
 
+const marketRegistryMaxBytes = 2 << 20
+
+type amoMarketCatalogFile struct {
+	mu       sync.Mutex
+	path     string
+	accounts string
+	info     os.FileInfo
+	registry *AmoMarketConfig
+}
+
+func LoadAmoMarketConfig(accounts, registry, path string) (*AmoMarketConfig, error) {
+	if path == "" {
+		return ParseAmoMarketConfig(accounts, registry)
+	}
+	if registry != "" {
+		return nil, errors.New("configure only one amoMarket catalogue source")
+	}
+	file := &amoMarketCatalogFile{path: path, accounts: accounts}
+	initial, err := file.load()
+	if err != nil {
+		return nil, err
+	}
+	return &AmoMarketConfig{accounts: initial.accounts, allAccounts: initial.allAccounts, catalog: file}, nil
+}
+
+func (f *amoMarketCatalogFile) load() (*AmoMarketConfig, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	file, err := os.Open(f.path)
+	if err != nil {
+		return nil, errors.New("amoMarket catalogue file unavailable")
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() > marketRegistryMaxBytes ||
+		time.Since(info.ModTime()) > 24*time.Hour {
+		return nil, errors.New("amoMarket catalogue file invalid or stale")
+	}
+	if f.info != nil && os.SameFile(info, f.info) && info.ModTime() == f.info.ModTime() && info.Size() == f.info.Size() {
+		return f.registry, nil
+	}
+	raw, err := io.ReadAll(io.LimitReader(file, marketRegistryMaxBytes+1))
+	if err != nil || len(raw) == 0 {
+		return nil, errors.New("amoMarket catalogue file unreadable")
+	}
+	parsed, err := ParseAmoMarketConfig(f.accounts, string(raw))
+	if err != nil {
+		return nil, err
+	}
+	parsed.catalog = f
+	f.info, f.registry = info, parsed
+	return parsed, nil
+}
+
+func (c *AmoMarketConfig) current() (*AmoMarketConfig, error) {
+	if c.catalog == nil {
+		return c, nil
+	}
+	return c.catalog.load()
+}
+
+func (c *AmoMarketConfig) sourceCoverage() string {
+	if c.catalog != nil {
+		// A published catalogue update does not change the OAuth authority for confirmed status.
+		return strings.SplitN(c.coverage, ":", 2)[0]
+	}
+	return c.coverage
+}
+
 func (c *AmoMarketConfig) accountIDs() []int64 {
 	if c == nil {
 		return nil
@@ -127,7 +203,7 @@ func (c *AmoMarketConfig) accountIDs() []int64 {
 }
 
 func (c *AmoMarketConfig) allowed(id int64) bool {
-	return slices.Contains(c.accountIDs(), id)
+	return c != nil && (c.allAccounts || slices.Contains(c.accounts, id))
 }
 
 func (o *AccountObserver) SetAmoMarket(config *AmoMarketConfig) {
@@ -166,6 +242,10 @@ func (o *AccountObserver) readAmoMarket(ctx context.Context, account uuid.UUID) 
 	case !o.market.allowed(scope.AmoAccount):
 		return scope, obs, queue.Outcome{FailureCode: "market_account_not_in_pilot"}
 	}
+	market, err := o.market.current()
+	if err != nil {
+		return scope, obs, queue.Outcome{FailureCode: "market_catalog_unavailable", Retry: true}
+	}
 	gateway, ok := o.gateway.(amoMarketGateway)
 	if !ok {
 		return scope, obs, queue.Outcome{FailureCode: accountSourceUnavailable}
@@ -175,23 +255,23 @@ func (o *AccountObserver) readAmoMarket(ctx context.Context, account uuid.UUID) 
 			AmoAccountId: scope.AmoAccount, CoreInstallationId: scope.Installation.String(), IntegrationId: scope.Integration.String(),
 			Generation: uint64(scope.Generation), AuthorizationSequence: uint64(scope.AuthorizationSequence),
 		},
-		PublicCodes: o.market.codes,
+		PublicCodes: market.codes, IncludeMarketInstallations: market.catalog != nil,
 	})
 	if err != nil {
 		return scope, obs, accountGatewayOutcome(err)
 	}
 	at, result := response.GetObservedAt(), response.GetAmoMarket()
-	if at.CheckValid() != nil || result == nil || at.AsTime().Year() < 2000 ||
-		at.AsTime().After(time.Now().Add(time.Minute)) || len(result.Active) > len(o.market.codes) {
+	if at.CheckValid() != nil || result == nil || market.catalog != nil && !result.GetMarketInstallationsChecked() || at.AsTime().Year() < 2000 ||
+		at.AsTime().After(time.Now().Add(time.Minute)) || len(result.Active) > len(market.codes) {
 		return scope, obs, queue.Outcome{FailureCode: "source_incomplete", Retry: true}
 	}
 	for code := range result.Active {
-		if _, approved := o.market.widgets[code]; !approved {
+		if _, approved := market.widgets[code]; !approved {
 			return scope, obs, queue.Outcome{FailureCode: "source_incomplete", Retry: true}
 		}
 	}
 	obs.At = at.AsTime().Truncate(time.Microsecond)
-	obs.AmoMarket = &marketObservation{active: result.Active, registry: o.market}
+	obs.AmoMarket = &marketObservation{active: result.Active, registry: market}
 	return scope, obs, queue.Outcome{}
 }
 
@@ -240,7 +320,7 @@ func publishAmoMarket(ctx context.Context, tx pgx.Tx, account uuid.UUID, scope s
 		return queue.Outcome{FailureCode: "account_blocked"}, nil
 	}
 	registry := obs.AmoMarket.registry
-	source := sha256.Sum256(fmt.Appendf(nil, "%s/%s/%d/%d/%s", scope.Installation, scope.Integration, scope.Generation, scope.AuthorizationSequence, registry.coverage))
+	source := sha256.Sum256(fmt.Appendf(nil, "%s/%s/%d/%d/%s", scope.Installation, scope.Integration, scope.Generation, scope.AuthorizationSequence, registry.sourceCoverage()))
 	snapshot := marketSnapshot{
 		ID: uuid.New(), Account: account, AmoAccount: strconv.FormatInt(scope.AmoAccount, 10), ObservedAt: obs.At,
 		SourceEpoch: fmt.Sprintf("%x", source), Coverage: registry.coverage,

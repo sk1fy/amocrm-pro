@@ -524,7 +524,7 @@ func (o *AccountObserver) enroll(ctx context.Context, scanAmoStart bool) error {
  LEFT JOIN LATERAL (SELECT CASE WHEN NOT m.observation_only THEN m.installation_id END AS installation_id,m.generation,m.authorization_sequence FROM platform_manager.account_read_sources m
      WHERE m.account_id=a.account_id AND (part.component<>'amo_market' OR NOT m.observation_only) ORDER BY m.installation_id LIMIT 1) src ON true
  WHERE (part.component<>'installations' OR $2)
- AND (part.component<>'amo_market' OR (a.amo_account_id=ANY($3::bigint[]) AND src.installation_id IS NOT NULL
+ AND (part.component<>'amo_market' OR ((a.amo_account_id=ANY($3::bigint[]) OR $4 AND EXISTS(SELECT FROM platform_manager.account_identities ai WHERE ai.account_id=a.account_id AND ai.current_domain LIKE '%.amocrm.ru')) AND src.installation_id IS NOT NULL
      AND NOT EXISTS(SELECT FROM platform_manager.account_profiles p WHERE p.account_id=a.account_id AND p.classification='Запрет работы')
      AND EXISTS(SELECT FROM platform_manager.amo_market_settings WHERE enabled)))
  AND (part.component='installations' OR NOT $2 OR src.installation_id IS NOT NULL OR EXISTS(
@@ -537,7 +537,7 @@ func (o *AccountObserver) enroll(ctx context.Context, scanAmoStart bool) error {
          AND NOT EXISTS(SELECT FROM platform_manager.account_profiles p WHERE p.account_id=a.account_id AND p.classification='Запрет работы')
          AND (s.seed_installation_id,s.seed_generation,s.seed_authorization_sequence)
                 IS DISTINCT FROM (src.installation_id,src.generation,src.authorization_sequence)))
- ORDER BY s.next_check_at NULLS FIRST,a.account_id,part.component LIMIT $1`, limit, o.directory != nil, o.market.accountIDs())
+ ORDER BY s.next_check_at NULLS FIRST,a.account_id,part.component LIMIT $1`, limit, o.directory != nil, o.market.accountIDs(), o.market != nil && o.market.allAccounts)
 	if err != nil {
 		return err
 	}

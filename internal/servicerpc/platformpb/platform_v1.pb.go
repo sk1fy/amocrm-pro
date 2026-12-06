@@ -383,11 +383,12 @@ func (x *ObserveAccountRequest) GetObservationOnly() bool {
 }
 
 type ObserveAmoMarketRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Scope         *ObserveAccountRequest `protobuf:"bytes,1,opt,name=scope,proto3" json:"scope,omitempty"`
-	PublicCodes   []string               `protobuf:"bytes,2,rep,name=public_codes,json=publicCodes,proto3" json:"public_codes,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state                      protoimpl.MessageState `protogen:"open.v1"`
+	Scope                      *ObserveAccountRequest `protobuf:"bytes,1,opt,name=scope,proto3" json:"scope,omitempty"`
+	PublicCodes                []string               `protobuf:"bytes,2,rep,name=public_codes,json=publicCodes,proto3" json:"public_codes,omitempty"`
+	IncludeMarketInstallations bool                   `protobuf:"varint,3,opt,name=include_market_installations,json=includeMarketInstallations,proto3" json:"include_market_installations,omitempty"`
+	unknownFields              protoimpl.UnknownFields
+	sizeCache                  protoimpl.SizeCache
 }
 
 func (x *ObserveAmoMarketRequest) Reset() {
@@ -434,11 +435,19 @@ func (x *ObserveAmoMarketRequest) GetPublicCodes() []string {
 	return nil
 }
 
+func (x *ObserveAmoMarketRequest) GetIncludeMarketInstallations() bool {
+	if x != nil {
+		return x.IncludeMarketInstallations
+	}
+	return false
+}
+
 type AmoMarketObservation struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Active        map[string]bool        `protobuf:"bytes,1,rep,name=active,proto3" json:"active,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"` // Explicit observations for requested public codes.
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state                      protoimpl.MessageState `protogen:"open.v1"`
+	Active                     map[string]bool        `protobuf:"bytes,1,rep,name=active,proto3" json:"active,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"` // Explicit observations for requested public codes.
+	MarketInstallationsChecked bool                   `protobuf:"varint,2,opt,name=market_installations_checked,json=marketInstallationsChecked,proto3" json:"market_installations_checked,omitempty"`
+	unknownFields              protoimpl.UnknownFields
+	sizeCache                  protoimpl.SizeCache
 }
 
 func (x *AmoMarketObservation) Reset() {
@@ -476,6 +485,13 @@ func (x *AmoMarketObservation) GetActive() map[string]bool {
 		return x.Active
 	}
 	return nil
+}
+
+func (x *AmoMarketObservation) GetMarketInstallationsChecked() bool {
+	if x != nil {
+		return x.MarketInstallationsChecked
+	}
+	return false
 }
 
 type AccountObservation struct {
@@ -1190,12 +1206,14 @@ const file_api_proto_platform_v1_proto_rawDesc = "" +
 	"generation\x125\n" +
 	"\x16authorization_sequence\x18\x05 \x01(\x04R\x15authorizationSequence\x12M\n" +
 	"\tcomponent\x18\x06 \x01(\x0e2/.amocrm.platform.v1.AccountObservationComponentR\tcomponent\x12)\n" +
-	"\x10observation_only\x18\a \x01(\bR\x0fobservationOnly\"}\n" +
+	"\x10observation_only\x18\a \x01(\bR\x0fobservationOnly\"\xbf\x01\n" +
 	"\x17ObserveAmoMarketRequest\x12?\n" +
 	"\x05scope\x18\x01 \x01(\v2).amocrm.platform.v1.ObserveAccountRequestR\x05scope\x12!\n" +
-	"\fpublic_codes\x18\x02 \x03(\tR\vpublicCodes\"\x9f\x01\n" +
+	"\fpublic_codes\x18\x02 \x03(\tR\vpublicCodes\x12@\n" +
+	"\x1cinclude_market_installations\x18\x03 \x01(\bR\x1aincludeMarketInstallations\"\xe1\x01\n" +
 	"\x14AmoMarketObservation\x12L\n" +
-	"\x06active\x18\x01 \x03(\v24.amocrm.platform.v1.AmoMarketObservation.ActiveEntryR\x06active\x1a9\n" +
+	"\x06active\x18\x01 \x03(\v24.amocrm.platform.v1.AmoMarketObservation.ActiveEntryR\x06active\x12@\n" +
+	"\x1cmarket_installations_checked\x18\x02 \x01(\bR\x1amarketInstallationsChecked\x1a9\n" +
 	"\vActiveEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\bR\x05value:\x028\x01\"\xc9\x03\n" +

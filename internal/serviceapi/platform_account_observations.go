@@ -18,12 +18,13 @@ const (
 )
 
 type AccountObservationScope struct {
-	PublicWidgetCodes         []string
-	ObservationOnly           bool
-	Installation, Integration uuid.UUID
-	Account                   int64
-	Generation                int64
-	AuthorizationSequence     int64
+	PublicWidgetCodes          []string
+	IncludeMarketInstallations bool
+	ObservationOnly            bool
+	Installation, Integration  uuid.UUID
+	Account                    int64
+	Generation                 int64
+	AuthorizationSequence      int64
 }
 
 type ObservedAccountIdentity struct {

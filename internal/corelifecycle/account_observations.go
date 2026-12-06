@@ -56,7 +56,12 @@ func (s *AccountObservationService) ObserveAccount(ctx context.Context, scope se
 		users, providerErr = s.crm.ObserveCRMUsers(ctx, scope.Installation)
 		result = users
 	case serviceapi.AccountObservationAmoMarket:
-		result, providerErr = s.crm.ObserveAmoMarket(ctx, scope.Installation, scope.PublicWidgetCodes)
+		var market serviceapi.ObservedAmoMarket
+		market, providerErr = s.crm.ObserveAmoMarket(ctx, scope.Installation, scope.PublicWidgetCodes)
+		if providerErr == nil && scope.IncludeMarketInstallations {
+			providerErr = s.crm.ReconcileMarketInstallations(ctx, scope.Installation, scope.PublicWidgetCodes, market)
+		}
+		result = market
 	case serviceapi.AccountObservationCalls:
 		result, providerErr = s.crm.ObserveCallReport(ctx, scope.Installation, scope.Account, before.domain, observedAt)
 	}

@@ -150,11 +150,12 @@ FROM source AS worker-build
 # Declare in each build stage for classic Docker builder compatibility.
 ARG BUILD_REVISION=unknown
 
-RUN go build -trimpath -ldflags="-s -w -X github.com/sk1fy/amocrm-pro/internal/buildinfo.Revision=${BUILD_REVISION}" -o /out/amocrm-worker ./cmd/worker
+RUN go build -trimpath -ldflags="-s -w -X github.com/sk1fy/amocrm-pro/internal/buildinfo.Revision=${BUILD_REVISION}" -o /out/amocrm-worker ./cmd/worker \
+    && go build -trimpath -o /out/amo-market-catalog ./cmd/amo-market-catalog
 
 FROM runtime AS worker
 
-COPY --from=worker-build --chown=app:app /out/amocrm-worker /usr/local/bin/amocrm-worker
+COPY --from=worker-build --chown=app:app /out/amocrm-worker /out/amo-market-catalog /usr/local/bin/
 
 EXPOSE 8081
 

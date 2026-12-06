@@ -62,10 +62,12 @@ message ObserveAccountRequest {
 message ObserveAmoMarketRequest {
   ObserveAccountRequest scope = 1;
   repeated string public_codes = 2;
+  bool include_market_installations = 3;
 }
 
 message AmoMarketObservation {
   map<string, bool> active = 1; // Explicit observations for requested public codes.
+  bool market_installations_checked = 2;
 }
 
 message AccountObservation {
