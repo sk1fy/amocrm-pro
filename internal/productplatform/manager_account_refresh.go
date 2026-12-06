@@ -28,6 +28,7 @@ const (
 	refreshAmoStart      accountComponent = "amostart"
 	refreshInstallations accountComponent = "installations"
 	refreshCalls         accountComponent = "calls"
+	refreshAmoMarket     accountComponent = "amo_market"
 )
 
 func (c accountComponent) valid() bool {

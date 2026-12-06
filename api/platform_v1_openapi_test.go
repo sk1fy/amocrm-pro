@@ -30,6 +30,11 @@ func TestPlatformV1OpenAPIContract(t *testing.T) {
 				assertPlatformSecurity(t, operation, "activationProof")
 			case "/internal/platform/v1/widget-catalog", "/internal/platform/v1/core-events", "/internal/platform/v1/activation", "/internal/platform/v1/installations/account-license":
 				assertPlatformSecurity(t, operation, "coreService")
+			case "/internal/platform/v1/amo-market/snapshots":
+				assertPlatformSecurity(t, operation, "adminService")
+				if method != "GET" || operation.Parameters.GetByInAndName("header", "X-Platform-Actor") != nil {
+					t.Errorf("%s %s must be a service-only read", method, path)
+				}
 			default:
 				assertPlatformSecurity(t, operation, "adminService")
 				if operation.Extensions["x-platform-grant"] == nil ||

@@ -127,7 +127,8 @@ var CoreInstallations_ServiceDesc = grpc.ServiceDesc{
 }
 
 const (
-	CoreAccountObservations_ObserveAccount_FullMethodName = "/amocrm.platform.v1.CoreAccountObservations/ObserveAccount"
+	CoreAccountObservations_ObserveAccount_FullMethodName   = "/amocrm.platform.v1.CoreAccountObservations/ObserveAccount"
+	CoreAccountObservations_ObserveAmoMarket_FullMethodName = "/amocrm.platform.v1.CoreAccountObservations/ObserveAmoMarket"
 )
 
 // CoreAccountObservationsClient is the client API for CoreAccountObservations service.
@@ -135,6 +136,7 @@ const (
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 type CoreAccountObservationsClient interface {
 	ObserveAccount(ctx context.Context, in *ObserveAccountRequest, opts ...grpc.CallOption) (*AccountObservation, error)
+	ObserveAmoMarket(ctx context.Context, in *ObserveAmoMarketRequest, opts ...grpc.CallOption) (*AccountObservation, error)
 }
 
 type coreAccountObservationsClient struct {
@@ -155,11 +157,22 @@ func (c *coreAccountObservationsClient) ObserveAccount(ctx context.Context, in *
 	return out, nil
 }
 
+func (c *coreAccountObservationsClient) ObserveAmoMarket(ctx context.Context, in *ObserveAmoMarketRequest, opts ...grpc.CallOption) (*AccountObservation, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(AccountObservation)
+	err := c.cc.Invoke(ctx, CoreAccountObservations_ObserveAmoMarket_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // CoreAccountObservationsServer is the server API for CoreAccountObservations service.
 // All implementations must embed UnimplementedCoreAccountObservationsServer
 // for forward compatibility.
 type CoreAccountObservationsServer interface {
 	ObserveAccount(context.Context, *ObserveAccountRequest) (*AccountObservation, error)
+	ObserveAmoMarket(context.Context, *ObserveAmoMarketRequest) (*AccountObservation, error)
 	mustEmbedUnimplementedCoreAccountObservationsServer()
 }
 
@@ -172,6 +185,9 @@ type UnimplementedCoreAccountObservationsServer struct{}
 
 func (UnimplementedCoreAccountObservationsServer) ObserveAccount(context.Context, *ObserveAccountRequest) (*AccountObservation, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ObserveAccount not implemented")
+}
+func (UnimplementedCoreAccountObservationsServer) ObserveAmoMarket(context.Context, *ObserveAmoMarketRequest) (*AccountObservation, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ObserveAmoMarket not implemented")
 }
 func (UnimplementedCoreAccountObservationsServer) mustEmbedUnimplementedCoreAccountObservationsServer() {
 }
@@ -213,6 +229,24 @@ func _CoreAccountObservations_ObserveAccount_Handler(srv interface{}, ctx contex
 	return interceptor(ctx, in, info, handler)
 }
 
+func _CoreAccountObservations_ObserveAmoMarket_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ObserveAmoMarketRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CoreAccountObservationsServer).ObserveAmoMarket(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CoreAccountObservations_ObserveAmoMarket_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CoreAccountObservationsServer).ObserveAmoMarket(ctx, req.(*ObserveAmoMarketRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // CoreAccountObservations_ServiceDesc is the grpc.ServiceDesc for CoreAccountObservations service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -223,6 +257,10 @@ var CoreAccountObservations_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ObserveAccount",
 			Handler:    _CoreAccountObservations_ObserveAccount_Handler,
+		},
+		{
+			MethodName: "ObserveAmoMarket",
+			Handler:    _CoreAccountObservations_ObserveAmoMarket_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

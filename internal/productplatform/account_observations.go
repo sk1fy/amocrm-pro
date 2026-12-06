@@ -18,6 +18,7 @@ import (
 	"github.com/sk1fy/amocrm-pro/internal/serviceapi"
 	"github.com/sk1fy/amocrm-pro/internal/servicerpc/platformpb"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -31,13 +32,14 @@ const (
 )
 
 type AccountObserver struct {
+	market    *AmoMarketConfig
 	amoStart  *amostart.Client
 	directory platformpb.CoreAccountDirectoryClient
 	pool      *pgxpool.Pool
-	gateway   platformpb.CoreAccountObservationsClient
+	gateway   accountObservationGateway
 }
 
-func NewAccountObserver(pool *pgxpool.Pool, gateway platformpb.CoreAccountObservationsClient) *AccountObserver {
+func NewAccountObserver(pool *pgxpool.Pool, gateway accountObservationGateway) *AccountObserver {
 	return &AccountObserver{pool: pool, gateway: gateway}
 }
 
@@ -47,6 +49,10 @@ func (o *AccountObserver) SetDirectory(client platformpb.CoreAccountDirectoryCli
 
 func (o *AccountObserver) SetAmoStart(client *amostart.Client) {
 	o.amoStart = client
+}
+
+type accountObservationGateway interface {
+	ObserveAccount(context.Context, *platformpb.ObserveAccountRequest, ...grpc.CallOption) (*platformpb.AccountObservation, error)
 }
 
 type sourceScope struct {
@@ -96,6 +102,7 @@ type accountCRMUser struct {
 }
 
 type accountObservation struct {
+	AmoMarket       *marketObservation
 	At              time.Time
 	Identity        *accountIdentityObservation
 	Roster          []accountCRMUser
@@ -107,8 +114,20 @@ type accountObservation struct {
 func (o *AccountObserver) RefreshJob(ctx context.Context, job queue.Job) queue.Completion {
 	var p accountRefreshPayload
 	if json.Unmarshal(job.Payload, &p) != nil || p.Account == uuid.Nil ||
-		(!p.Component.valid() && p.Component != refreshInstallations && p.Component != refreshCalls) {
+		(!p.Component.valid() && p.Component != refreshInstallations && p.Component != refreshCalls && p.Component != refreshAmoMarket) {
 		return queue.Completion{Outcome: queue.Outcome{FailureCode: "invalid_refresh_job"}}
+	}
+	if p.Component == refreshAmoMarket {
+		enabled, legacyManual, err := amoMarketJobPolicy(ctx, o.pool, job.ID)
+		if err != nil {
+			return queue.Completion{Outcome: queue.Outcome{FailureCode: accountSourceUnavailable, Retry: true}}
+		}
+		if legacyManual {
+			return skipAmoMarket(p.Account, job.ID, "market_manual_refresh_retired")
+		}
+		if o.market == nil || !enabled {
+			return skipAmoMarket(p.Account, job.ID, "")
+		}
 	}
 	var scope sourceScope
 	var observation accountObservation
@@ -118,6 +137,8 @@ func (o *AccountObserver) RefreshJob(ctx context.Context, job queue.Job) queue.C
 	switch p.Component {
 	case refreshInstallations:
 		inventory, outcome = o.readInventory(ctx, p.Account)
+	case refreshAmoMarket:
+		scope, observation, outcome = o.readAmoMarket(ctx, p.Account)
 	case refreshAmoStart:
 		amoStart, outcome = o.readAmoStart(ctx, p.Account)
 	default:
@@ -198,7 +219,7 @@ func (o *AccountObserver) missingSource(ctx context.Context, account uuid.UUID) 
 	return queue.Outcome{FailureCode: accountSourceChanged}
 }
 
-func observeAccount(ctx context.Context, gateway platformpb.CoreAccountObservationsClient, scope sourceScope,
+func observeAccount(ctx context.Context, gateway accountObservationGateway, scope sourceScope,
 	part accountComponent) (accountObservation, queue.Outcome) {
 	component := platformpb.AccountObservationComponent_ACCOUNT_OBSERVATION_COMPONENT_LICENSE
 	if part == refreshUsers {
@@ -394,6 +415,9 @@ func publishAccountObservation(ctx context.Context, tx pgx.Tx, p accountRefreshP
 	if p.Component == refreshCalls {
 		return publishCallReport(ctx, tx, p.Account, obs)
 	}
+	if p.Component == refreshAmoMarket {
+		return publishAmoMarket(ctx, tx, p.Account, scope, obs)
+	}
 	if p.Component == refreshUsers {
 		_, err := tx.Exec(ctx, `
 			WITH observed AS (
@@ -494,12 +518,15 @@ func (o *AccountObserver) enroll(ctx context.Context, scanAmoStart bool) error {
 	}
 	rows, err := tx.Query(ctx, `
  SELECT a.account_id,part.component
- FROM platform_manager.visible_accounts a CROSS JOIN (VALUES ('installations'),('license'),('users')) AS part(component)
+ FROM platform_manager.visible_accounts a CROSS JOIN (VALUES ('installations'),('license'),('users'),('amo_market')) AS part(component)
  LEFT JOIN platform_manager.account_refresh_slots s ON s.account_id=a.account_id AND s.component=part.component
  LEFT JOIN platform_jobs.jobs j ON j.id=s.job_id
  LEFT JOIN LATERAL (SELECT CASE WHEN NOT m.observation_only THEN m.installation_id END AS installation_id,m.generation,m.authorization_sequence FROM platform_manager.account_read_sources m
-     WHERE m.account_id=a.account_id ORDER BY m.installation_id LIMIT 1) src ON true
+     WHERE m.account_id=a.account_id AND (part.component<>'amo_market' OR NOT m.observation_only) ORDER BY m.installation_id LIMIT 1) src ON true
  WHERE (part.component<>'installations' OR $2)
+ AND (part.component<>'amo_market' OR (a.amo_account_id=ANY($3::bigint[]) AND src.installation_id IS NOT NULL
+     AND NOT EXISTS(SELECT FROM platform_manager.account_profiles p WHERE p.account_id=a.account_id AND p.classification='Запрет работы')
+     AND EXISTS(SELECT FROM platform_manager.amo_market_settings WHERE enabled)))
  AND (part.component='installations' OR NOT $2 OR src.installation_id IS NOT NULL OR EXISTS(
       SELECT FROM platform_manager.account_refresh_slots done JOIN platform_jobs.jobs dj ON dj.id=done.job_id
       WHERE done.account_id=a.account_id AND done.component='installations'
@@ -510,7 +537,7 @@ func (o *AccountObserver) enroll(ctx context.Context, scanAmoStart bool) error {
          AND NOT EXISTS(SELECT FROM platform_manager.account_profiles p WHERE p.account_id=a.account_id AND p.classification='Запрет работы')
          AND (s.seed_installation_id,s.seed_generation,s.seed_authorization_sequence)
                 IS DISTINCT FROM (src.installation_id,src.generation,src.authorization_sequence)))
- ORDER BY s.next_check_at NULLS FIRST,a.account_id,part.component LIMIT $1`, limit, o.directory != nil)
+ ORDER BY s.next_check_at NULLS FIRST,a.account_id,part.component LIMIT $1`, limit, o.directory != nil, o.market.accountIDs())
 	if err != nil {
 		return err
 	}
@@ -532,7 +559,14 @@ func (o *AccountObserver) enroll(ctx context.Context, scanAmoStart bool) error {
 		}
 		var scope sourceScope
 		if s.part != refreshInstallations {
-			scope, err = accountSourceScope(ctx, tx, s.account)
+			if s.part == refreshAmoMarket {
+				scope, err = amoMarketSource(ctx, tx, s.account)
+				if errors.Is(err, pgx.ErrNoRows) {
+					continue
+				}
+			} else {
+				scope, err = accountSourceScope(ctx, tx, s.account)
+			}
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}

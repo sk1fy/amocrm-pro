@@ -77,6 +77,7 @@ func NewServer(config *tls.Config, endpoints *Endpoints) *grpc.Server {
 		allowed := allowedCaller(info.FullMethod, identity)
 		if info.FullMethod == platformpb.CoreAccountDirectory_ListInstallations_FullMethodName || info.FullMethod == platformpb.CoreInstallations_GetSnapshot_FullMethodName ||
 			info.FullMethod == platformpb.CoreAccountObservations_ObserveAccount_FullMethodName ||
+			info.FullMethod == platformpb.CoreAccountObservations_ObserveAmoMarket_FullMethodName ||
 			(endpoints.PlatformAccountObservations != nil && info.FullMethod == grpc_health_v1.Health_Check_FullMethodName) {
 			allowed = platformPeer(ctx)
 		}

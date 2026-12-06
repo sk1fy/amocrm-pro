@@ -27,6 +27,7 @@ type ManagerOptions struct {
 	cursorKey          []byte
 	zone               *time.Location
 	RequireKnownTariff bool
+	AmoMarket          *AmoMarketConfig
 }
 
 func ParseManagerOptions(key, zone string) (*ManagerOptions, error) {
@@ -69,6 +70,9 @@ func ManagerHandler(pool *pgxpool.Pool, options *ManagerOptions, accountGateway 
 	mux.HandleFunc("GET "+managerPath+"operations/{id}", managerAuthorized("clients.write", false, api.operation))
 	mux.HandleFunc("POST "+managerPath+"accounts/{id}/renewals", managerAuthorized("clients.renew", true, api.createAccountRenewal))
 	mux.HandleFunc("POST "+managerPath+"accounts/{id}/subscription", managerAuthorized("clients.renew", true, api.changeSubscription))
+	mux.HandleFunc("GET "+managerPath+"amo-market/settings", managerAuthorized("configuration.manage", false, api.getAmoMarketSettings))
+	mux.HandleFunc("PUT "+managerPath+"amo-market/settings", managerAuthorized("configuration.manage", true, api.setAmoMarketSettings))
+	mux.HandleFunc("GET "+marketSnapshotsPath, api.amoMarketSnapshots)
 	registerManagerPortrait(mux, api)
 	registerManagerProducts(mux, api)
 	registerManagerCompanies(mux, api)

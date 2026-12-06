@@ -14,9 +14,11 @@ const (
 	AccountObservationIdentity AccountObservationComponent = iota + 1
 	AccountObservationUsers
 	AccountObservationCalls
+	AccountObservationAmoMarket
 )
 
 type AccountObservationScope struct {
+	PublicWidgetCodes         []string
 	ObservationOnly           bool
 	Installation, Integration uuid.UUID
 	Account                   int64
@@ -85,6 +87,10 @@ func CallReportMonths(at time.Time, zone string) ([3]ObservedAccountCallMonth, e
 }
 
 func (ObservedAccountCallReport) isAccountObservation() {}
+
+type ObservedAmoMarket map[string]bool
+
+func (ObservedAmoMarket) isAccountObservation() {}
 
 type AccountObservationResult interface{ isAccountObservation() }
 
