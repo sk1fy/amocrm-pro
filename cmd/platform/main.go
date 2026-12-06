@@ -327,6 +327,12 @@ func loadConfig(getenv func(string) string) (config, error) {
 	if err != nil {
 		return config{}, err
 	}
+	if origin := getenv("PLATFORM_CORE_PUBLIC_ORIGIN"); cfg.manager != nil && origin != "" {
+		cfg.manager.CorePublicOrigin, err = widgetauth.NormalizeHTTPSOrigin(origin)
+		if err != nil {
+			return config{}, errors.New("PLATFORM_CORE_PUBLIC_ORIGIN requires an HTTPS origin")
+		}
+	}
 	cfg.accountGateway, err = readAccountGatewayConfig(getenv)
 	if err != nil {
 		return config{}, err

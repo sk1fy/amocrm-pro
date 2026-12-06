@@ -3,7 +3,9 @@ package amocrm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"time"
 
@@ -129,8 +131,41 @@ func (c *Client) ObserveMarketInstallations(ctx context.Context, installation uu
 	const limit, maxPages = 19, 128
 	seen := make(map[string]bool)
 	total, loaded := -1, 0
+	var first []ownMarketWidget
+	reauthChecked := false
+	readPage := func(limit, offset int) ([]ownMarketWidget, int, error) {
+		rows, count, err := c.readMarketInstallationsPage(ctx, access, limit, offset)
+		var upstream *APIError
+		if reauthChecked || !errors.As(err, &upstream) || upstream.Kind != ErrorUnauthorized {
+			return rows, count, err
+		}
+
+		// Only the official account endpoint may refresh credentials or mark
+		// the installation for reauthorization. The storefront alone cannot.
+		reauthChecked = true
+		var identity struct {
+			ID int64 `json:"id"`
+		}
+		if err := c.DoJSON(ctx, installation, http.MethodGet, "/api/v4/account", nil, &identity); err != nil {
+			return nil, 0, err
+		}
+		refreshed, refreshErr := c.tokens.Token(ctx, installation)
+		if refreshErr != nil {
+			return nil, 0, refreshErr
+		}
+		if identity.ID <= 0 || identity.ID != access.AccountID || refreshed.AccountID != access.AccountID ||
+			refreshed.AccountDomain != access.AccountDomain || refreshed.IntegrationID != access.IntegrationID ||
+			refreshed.InstallationID != access.InstallationID {
+			return nil, 0, ErrIncompleteResponse
+		}
+		if refreshed.TokenVersion == access.TokenVersion {
+			return nil, 0, err
+		}
+		access = refreshed
+		return c.readMarketInstallationsPage(ctx, access, limit, offset)
+	}
 	for page := 0; page < maxPages; page++ {
-		rows, count, err := c.readMarketInstallationsPage(ctx, access, limit, page*limit)
+		rows, count, err := readPage(limit, page*limit)
 		if err != nil {
 			return serviceapi.ObservedMarketInstallations{}, err
 		}
@@ -139,6 +174,21 @@ func (c *Client) ObserveMarketInstallations(ctx context.Context, installation uu
 			return serviceapi.ObservedMarketInstallations{}, ErrIncompleteResponse
 		}
 		total = count
+		if page == 0 && count == 0 && len(rows) == limit {
+			first = rows
+		}
+		if page == 1 && first != nil && sameOwnMarketRows(first, rows) {
+			probe, probeCount, err := readPage(1, 0)
+			if err != nil {
+				return serviceapi.ObservedMarketInstallations{}, err
+			}
+			// A complete unpaginated list ignores both the offset and the
+			// requested limit. A repeated page alone does not prove that.
+			if probeCount == 0 && len(probe) > 1 && sameOwnMarketRows(first, probe) {
+				return observation, nil
+			}
+			return serviceapi.ObservedMarketInstallations{}, ErrIncompleteResponse
+		}
 		for _, row := range rows {
 			if row.Code != "" {
 				if seen[row.Code] {
@@ -167,6 +217,33 @@ func (c *Client) ObserveMarketInstallations(ctx context.Context, installation uu
 		}
 	}
 	return serviceapi.ObservedMarketInstallations{}, ErrIncompleteResponse
+}
+
+func sameOwnMarketRows(a, b []ownMarketWidget) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	type rowKey struct {
+		code, kind, status string
+		private, active    int8
+	}
+	flag := func(value *bool) int8 {
+		if value == nil {
+			return -1
+		}
+		if *value {
+			return 1
+		}
+		return 0
+	}
+	count := func(rows []ownMarketWidget) map[rowKey]int {
+		keys := make(map[rowKey]int, len(rows))
+		for _, row := range rows {
+			keys[rowKey{row.Code, row.Type, row.Status, flag(row.Private), flag(row.Active)}]++
+		}
+		return keys
+	}
+	return maps.Equal(count(a), count(b))
 }
 
 func (c *Client) readMarketInstallationsPage(ctx context.Context, access AccessToken, limit, offset int) ([]ownMarketWidget, int, error) {

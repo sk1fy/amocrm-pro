@@ -70,11 +70,12 @@ paths:
       tags: [OAuth]
       operationId: startAmoCRMOAuth
       summary: Create one-time OAuth state and redirect to amoCRM.
+      description: Supply either the integration code or the installation ID and lifecycle sequence for reauthorization.
       parameters:
         - $ref: '#/components/parameters/RequestID'
         - name: integration_code
           in: query
-          required: true
+          required: false
           description: Active integration code configured by the operator.
           schema:
             type: string
@@ -88,6 +89,14 @@ paths:
             type: string
             pattern: '^/'
             maxLength: 1024
+        - name: installation_id
+          in: query
+          description: Existing installation that needs reauthorization.
+          schema: {type: string, format: uuid}
+        - name: lifecycle_sequence
+          in: query
+          description: Current lifecycle sequence of the installation, or 0 if the installation has no lifecycle history.
+          schema: {type: integer, format: int64, minimum: 0}
       responses:
         '302':
           description: Redirect to the amoCRM authorization page.

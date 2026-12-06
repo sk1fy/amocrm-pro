@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sk1fy/amocrm-pro/internal/corelifecycle"
+	"github.com/sk1fy/amocrm-pro/internal/integration/amocrm"
 	"github.com/sk1fy/amocrm-pro/internal/services"
 )
 
@@ -166,25 +167,92 @@ func (s *Store) findActiveIntegration(ctx context.Context, column, value string)
 	return integration, nil
 }
 
+const reauthorizationTargetSQL = `
+	SELECT i.integration_id, g.client_id, i.account_id, i.account_domain,i.updated_at
+	FROM installations i JOIN integrations g ON g.id=i.integration_id
+	LEFT JOIN platform_lifecycle_cursors c ON c.installation_id=i.id
+	LEFT JOIN platform_lifecycle_scope s ON s.integration_id=i.integration_id AND s.account_id=i.account_id
+	WHERE i.id=$1 AND i.status='reauth_required' AND g.status='active'
+		AND COALESCE(c.sequence,0)=$2 AND NOT COALESCE(c.closed,false)
+		AND (s.account_id IS NOT NULL
+			OR (s.account_id IS NULL AND c.installation_id IS NULL
+				AND EXISTS(SELECT 1 FROM platform_observation_bindings b
+					WHERE b.installation_id=i.id AND b.integration_id=i.integration_id AND b.amo_account_id=i.account_id)))`
+
+type reauthorizationScope struct {
+	installation uuid.UUID
+	sequence     int64
+	revision     time.Time
+}
+
+type reauthorizationTarget struct {
+	integration uuid.UUID
+	clientID    string
+	account     int64
+	domain      string
+	revision    time.Time
+}
+
+func (s *Store) reauthorizationTarget(ctx context.Context, installation uuid.UUID, sequence int64) (reauthorizationTarget, error) {
+	var target reauthorizationTarget
+	err := s.pool.QueryRow(ctx, reauthorizationTargetSQL, installation, sequence).Scan(&target.integration, &target.clientID, &target.account, &target.domain, &target.revision)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return reauthorizationTarget{}, ErrInvalidState
+	}
+	if err != nil {
+		return reauthorizationTarget{}, fmt.Errorf("read reauthorization installation: %w", err)
+	}
+	return target, nil
+}
+
 func (s *Store) CreateState(
 	ctx context.Context,
 	integrationID uuid.UUID,
 	returnURL string,
 	ttl time.Duration,
 ) (string, time.Time, error) {
+	return s.createState(ctx, integrationID, returnURL, ttl, reauthorizationScope{})
+}
+
+func (s *Store) createState(ctx context.Context, integrationID uuid.UUID, returnURL string, ttl time.Duration, scope reauthorizationScope) (string, time.Time, error) {
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
 		return "", time.Time{}, fmt.Errorf("generate OAuth state: %w", err)
 	}
 	state := base64.RawURLEncoding.EncodeToString(raw)
-	hash := sha256.Sum256([]byte(state))
+	var installationID *uuid.UUID
+	var revision *time.Time
+	if scope.installation != uuid.Nil {
+		installationID = &scope.installation
+		revision = &scope.revision
+		state = reauthorizationStatePrefix + state
+	}
+	hash := oauthStateHash(state)
 	expiresAt := time.Now().UTC().Add(ttl)
 	if _, err := s.pool.Exec(ctx, `
-		INSERT INTO oauth_states (integration_id, state_hash, return_url, expires_at)
-		VALUES ($1, $2, $3, $4)`, integrationID, hash[:], returnURL, expiresAt); err != nil {
+		INSERT INTO oauth_states (integration_id, state_hash, return_url, expires_at, installation_id, metadata)
+		VALUES ($1, $2, $3, $4, $5, CASE WHEN $5::uuid IS NULL THEN '{}'::jsonb
+			ELSE jsonb_build_object('lifecycle_sequence', $6::bigint, 'installation_revision', $7::timestamptz) END)`, integrationID, hash[:], returnURL, expiresAt, installationID, scope.sequence, revision); err != nil {
 		return "", time.Time{}, fmt.Errorf("save OAuth state: %w", err)
 	}
 	return state, expiresAt, nil
+}
+
+const reauthorizationStatePrefix = "reauth-v1."
+
+func oauthStateHash(state string) [sha256.Size]byte {
+	if strings.HasPrefix(state, reauthorizationStatePrefix) {
+		return sha256.Sum256(scopedStateHashInput(state))
+	}
+	return sha256.Sum256([]byte(state))
+}
+
+// Legacy Core hashes raw callback state. Keep this preimage longer than the
+// legacy handler's fixed 256-byte limit, even when supplied directly to it.
+func scopedStateHashInput(state string) []byte {
+	const domain = "amocrm-reauthorization-state"
+	var padding [257]byte
+	return []byte(domain + string(padding[:]) + state)
 }
 
 // ClaimInstallCode records an amoCRM install code as an already consumed state,
@@ -225,22 +293,27 @@ func (s *Store) ConsumeState(ctx context.Context, rawState string) (State, error
 	if err := ctx.Err(); err != nil {
 		return State{}, withCallbackOutcome(err, callbackRepeatable)
 	}
-	hash := sha256.Sum256([]byte(rawState))
+	hash := oauthStateHash(rawState)
 	var state State
 	var events json.RawMessage
+	var installationID *uuid.UUID
+	var revision *time.Time
 	err := s.pool.QueryRow(ctx, `
 		WITH consumed AS (
 			UPDATE oauth_states
 			SET consumed_at = now()
 			WHERE state_hash = $1 AND consumed_at IS NULL AND expires_at > now()
-			RETURNING id, integration_id, return_url, expires_at
+			  AND (installation_id IS NOT NULL) = $2
+			RETURNING id, integration_id, return_url, expires_at, installation_id, metadata
 		)
 		SELECT consumed.id, COALESCE(consumed.return_url, ''), consumed.expires_at,
 			i.id, i.code, i.client_id, i.client_secret_ciphertext,
-			i.client_secret_key_version, i.redirect_uri, i.webhook_events
+			i.client_secret_key_version, i.redirect_uri, i.webhook_events, consumed.installation_id,
+			COALESCE((consumed.metadata->>'lifecycle_sequence')::bigint,0),
+			(consumed.metadata->>'installation_revision')::timestamptz
 		FROM consumed
 		JOIN integrations i ON i.id = consumed.integration_id
-		WHERE i.status = 'active'`, hash[:],
+		WHERE i.status = 'active'`, hash[:], strings.HasPrefix(rawState, reauthorizationStatePrefix),
 	).Scan(
 		&state.ID,
 		&state.ReturnURL,
@@ -252,6 +325,9 @@ func (s *Store) ConsumeState(ctx context.Context, rawState string) (State, error
 		&state.Integration.ClientSecretKeyVersion,
 		&state.Integration.RedirectURI,
 		&events,
+		&installationID,
+		&state.Reauthorization.sequence,
+		&revision,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return State{}, ErrInvalidState
@@ -261,6 +337,13 @@ func (s *Store) ConsumeState(ctx context.Context, rawState string) (State, error
 	}
 	if err := json.Unmarshal(events, &state.Integration.WebhookEvents); err != nil {
 		return State{}, withCallbackOutcome(fmt.Errorf("decode integration webhook events: %w", err), callbackConsumed)
+	}
+	if installationID != nil {
+		if revision == nil {
+			return State{}, ErrInvalidState
+		}
+		state.Reauthorization.installation = *installationID
+		state.Reauthorization.revision = *revision
 	}
 	return state, nil
 }
@@ -305,6 +388,10 @@ func (s *Store) SaveInstallation(
 	accountDomain string,
 	token Token,
 ) (InstallationResult, error) {
+	return s.saveInstallation(ctx, integration, account, accountDomain, token, reauthorizationScope{})
+}
+
+func (s *Store) saveInstallation(ctx context.Context, integration Integration, account Account, accountDomain string, token Token, scope reauthorizationScope) (InstallationResult, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return InstallationResult{}, fmt.Errorf("begin save installation: %w", err)
@@ -321,6 +408,31 @@ func (s *Store) SaveInstallation(
 		return InstallationResult{}, fmt.Errorf("check integration before authorization: %w", err)
 	}
 
+	if scope.installation != uuid.Nil {
+		var locked uuid.UUID
+		if err := tx.QueryRow(ctx, `SELECT id FROM installations WHERE id=$1 AND integration_id=$2 FOR UPDATE`,
+			scope.installation, integration.ID).Scan(&locked); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return InstallationResult{}, ErrInvalidState
+			}
+			return InstallationResult{}, fmt.Errorf("lock reauthorization installation: %w", err)
+		}
+		var expected reauthorizationTarget
+		err := tx.QueryRow(ctx, reauthorizationTargetSQL, scope.installation, scope.sequence).Scan(
+			&expected.integration, &expected.clientID, &expected.account, &expected.domain, &expected.revision,
+		)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return InstallationResult{}, ErrInvalidState
+		}
+		if err != nil {
+			return InstallationResult{}, fmt.Errorf("check locked reauthorization installation: %w", err)
+		}
+		expectedURL, err := amocrm.AccountBaseURL(expected.domain)
+		if err != nil || expectedURL.Host != accountDomain || expected.integration != integration.ID || expected.account != account.ID ||
+			!expected.revision.Equal(scope.revision) {
+			return InstallationResult{}, ErrInvalidState
+		}
+	}
 	if err := s.checkInstallAdmission(ctx, tx, integration.ID, account.ID); err != nil {
 		return InstallationResult{}, err
 	}

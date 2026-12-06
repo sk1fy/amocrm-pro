@@ -2,8 +2,10 @@ package oauth
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -13,6 +15,170 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sk1fy/amocrm-pro/internal/testkit"
 )
+
+func TestScopedReauthorizationRejectsWrongAccountAndStaleLinks(t *testing.T) {
+	pool := testkitPostgresForServiceCallback(t)
+	ctx := t.Context()
+	keys := oauthTestKeyRing(t)
+	store := NewStore(pool, keys)
+	integration := oauthTestIntegration(t, store)
+	const domain = "fixture-reauthorization.amocrm.ru"
+	const accountID int64 = 1610
+	first, err := store.SaveInstallation(ctx, integration, Account{ID: accountID}, domain,
+		Token{AccessToken: "existing-access", RefreshToken: "existing-refresh", ExpiresIn: 3600})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO platform_lifecycle_integrations(integration_id,product_code) VALUES($1,'fixture-reauth')`, integration.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO platform_lifecycle_scope(integration_id,account_id) VALUES($1,$2)`, integration.ID, accountID); err != nil {
+		t.Fatal(err)
+	}
+	setStatus := func(status string) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `UPDATE installations SET status=$2 WHERE id=$1`, first.ID, status); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setStatus("reauth_required")
+	returnedID := accountID + 1
+	disableDuringLookup := false
+	var reviseDuringLookup uuid.UUID
+	exchanges := 0
+	gateway := &serviceCallbackGateway{
+		exchangeCode: func(context.Context, string, string, string, string, string) (Token, error) {
+			exchanges++
+			return Token{AccessToken: "new-access", RefreshToken: "new-refresh", ExpiresIn: 3600}, nil
+		},
+		getAccount: func(context.Context, string, string) (Account, error) {
+			if disableDuringLookup {
+				setStatus("disabled")
+			}
+			if reviseDuringLookup != uuid.Nil {
+				if _, err := pool.Exec(ctx, `UPDATE installations SET status='reauth_required' WHERE id=$1`, reviseDuringLookup); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return Account{ID: returnedID}, nil
+		},
+	}
+	service, err := NewService(store, keys, gateway, time.Minute, 5*time.Second,
+		InstallLimits{Rate: 2, Burst: 8, InactiveTTL: time.Minute, MaxEntries: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.StartReauthorization(ctx, first.ID, 0); err != nil {
+		t.Fatalf("scoped installation awaiting lifecycle history could not start reauthorization: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO platform_lifecycle_cursors(installation_id,generation,sequence,authorization_sequence,closed)
+		VALUES($1,1,2,2,false)`, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.StartReauthorization(ctx, first.ID, 0); !errors.Is(err, ErrInvalidState) {
+		t.Fatalf("stale cursorless link worked after lifecycle cursor appeared: %v", err)
+	}
+	start := func() string {
+		t.Helper()
+		destination, err := service.StartReauthorization(ctx, first.ID, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		redirect, err := url.Parse(destination)
+		if err != nil || redirect.Query().Get("client_id") != integration.ClientID || redirect.Query().Get("state") == "" {
+			t.Fatalf("invalid reauthorization redirect: %v", err)
+		}
+		return redirect.Query().Get("state")
+	}
+	if _, err := service.StartReauthorization(ctx, first.ID, 1); !errors.Is(err, ErrInvalidState) {
+		t.Fatalf("stale link accepted: %v", err)
+	}
+	if _, err := service.Callback(ctx, start(), "fixture-code", "fixture-other.amocrm.ru"); !errors.Is(err, ErrInvalidState) || exchanges != 0 {
+		t.Fatalf("wrong origin used OAuth: %v (exchanges %d)", err, exchanges)
+	}
+	state := start()
+	const legacyOAuthStateLimit = 256
+	if len(scopedStateHashInput(state)) <= legacyOAuthStateLimit || len(state) > legacyOAuthStateLimit {
+		t.Fatal("scoped digest input must exceed the legacy limit while the public state fits")
+	}
+	oldDigest := sha256.Sum256([]byte(state))
+	var matchesOldCore bool
+	if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM oauth_states WHERE state_hash=$1)`,
+		oldDigest[:]).Scan(&matchesOldCore); err != nil || matchesOldCore {
+		t.Fatalf("old Core can consume scoped state: %v", err)
+	}
+	if _, err := service.Callback(ctx, state, "fixture-code", domain); !errors.Is(err, ErrInvalidState) || exchanges != 1 {
+		t.Fatalf("wrong returned account accepted: %v (exchanges %d)", err, exchanges)
+	}
+	var installations, version int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM installations WHERE integration_id=$1`, integration.ID).Scan(&installations); err != nil || installations != 1 {
+		t.Fatalf("unexpected installations = %d: %v", installations, err)
+	}
+
+	if _, err := service.Callback(ctx, state, "fixture-code", domain); !errors.Is(err, ErrInvalidState) || exchanges != 1 {
+		t.Fatalf("wrong account state could be replayed: %v", err)
+	}
+	returnedID = accountID
+	disableDuringLookup = true
+	if _, err := service.Callback(ctx, start(), "fixture-code", domain); !errors.Is(err, ErrInvalidState) {
+		t.Fatalf("installation disabled during exchange was changed: %v", err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT token_version FROM oauth_credentials WHERE installation_id=$1`, first.ID).Scan(&version); err != nil || version != 1 {
+		t.Fatalf("rejected OAuth changed token version to %d: %v", version, err)
+	}
+	if _, err := service.StartReauthorization(ctx, first.ID, 2); !errors.Is(err, ErrInvalidState) {
+		t.Fatalf("disabled installation link accepted: %v", err)
+	}
+	setStatus("reauth_required")
+	disableDuringLookup = false
+	result, err := service.Callback(ctx, start(), "fixture-code", domain)
+	if err != nil || result.ID != first.ID || result.AccountID != accountID || result.Status != "active" ||
+		result.browserReturnURL != "https://"+domain+"/amo-market/#"+integration.Code {
+		t.Fatalf("reauthorization = %+v, %v", result, err)
+	}
+	if _, err := service.StartReauthorization(ctx, first.ID, 2); !errors.Is(err, ErrInvalidState) {
+		t.Fatalf("link worked after authorization: %v", err)
+	}
+	const legacyDomain = "fixture-legacy.amocrm.ru"
+	legacyAccount := Account{ID: accountID + 2}
+	legacy, err := store.SaveInstallation(ctx, integration, legacyAccount, legacyDomain,
+		Token{AccessToken: "old-legacy-access", RefreshToken: "old-legacy-refresh", ExpiresIn: 3600})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE installations SET status='reauth_required' WHERE id=$1`, legacy.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.StartReauthorization(ctx, legacy.ID, 0); !errors.Is(err, ErrInvalidState) {
+		t.Fatalf("unbound installation link accepted: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO platform_observation_bindings(installation_id,integration_id,amo_account_id,product_code)
+		VALUES($1,$2,$3,'fixture-reauth')`, legacy.ID, integration.ID, legacyAccount.ID); err != nil {
+		t.Fatal(err)
+	}
+	startLegacy := func() string {
+		t.Helper()
+		destination, err := service.StartReauthorization(ctx, legacy.ID, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		redirect, err := url.Parse(destination)
+		if err != nil || redirect.Query().Get("state") == "" {
+			t.Fatalf("invalid legacy reauthorization redirect: %v", err)
+		}
+		return redirect.Query().Get("state")
+	}
+	returnedID = legacyAccount.ID
+	reviseDuringLookup = legacy.ID
+	if _, err := service.Callback(ctx, startLegacy(), "fixture-legacy-code", legacyDomain); !errors.Is(err, ErrInvalidState) {
+		t.Fatalf("changed legacy installation was overwritten: %v", err)
+	}
+	reviseDuringLookup = uuid.Nil
+	if result, err := service.Callback(ctx, startLegacy(), "fixture-legacy-code", legacyDomain); err != nil || result.ID != legacy.ID {
+		t.Fatalf("legacy reauthorization = %+v, %v", result, err)
+	}
+
+}
 
 func TestServiceCallbackConsumesStateOnceConcurrently(t *testing.T) {
 	pool := testkitPostgresForServiceCallback(t)
