@@ -1,6 +1,7 @@
 package amocrm
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -141,6 +142,93 @@ func TestObserveMarketInstallationsPagination(t *testing.T) {
 			result, err := client.ObserveMarketInstallations(t.Context(), uuid.New(), []string{"found"})
 			if calls != 2 || tc.repeated && (err == nil || result.Active != nil) || !tc.repeated && (err != nil || !result.Active["found"]) {
 				t.Fatalf("calls=%d, result=%+v, error=%v", calls, result, err)
+			}
+		})
+	}
+}
+
+func TestObserveMarketInstallationsConfirmsUnpaginatedResponse(t *testing.T) {
+	for _, unpaginated := range []bool{true, false} {
+		t.Run(strconv.FormatBool(unpaginated), func(t *testing.T) {
+			var queries []string
+			client := observationTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+				queries = append(queries, r.URL.RawQuery)
+				rows := []map[string]any{{"code": "public", "type": "widget", "is_private": false, "active": true, "status": "installed"}}
+				for len(rows) < 19 {
+					rows = append(rows, map[string]any{"code": fmt.Sprintf("private-%d", len(rows)), "is_private": true})
+				}
+				if !unpaginated && r.URL.Query().Get("limit") == "1" {
+					rows = rows[:1]
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"count": 0, "integrations": rows})
+			})
+			observed, err := client.ObserveMarketInstallations(t.Context(), uuid.New(), []string{"public"})
+			if unpaginated && (err != nil || !observed.Active["public"]) ||
+				!unpaginated && (err == nil || observed.Active != nil) {
+				t.Fatalf("result %+v, error %v", observed, err)
+			}
+			want := []string{"limit=19&offset=0", "limit=19&offset=19", "limit=1&offset=0"}
+			if !slices.Equal(queries, want) {
+				t.Fatalf("queries = %v, want %v", queries, want)
+			}
+		})
+	}
+}
+
+type marketRecoveryTokens struct {
+	*fakeTokenProvider
+	recovered *AccessToken
+}
+
+func (p *marketRecoveryTokens) Token(ctx context.Context, id uuid.UUID) (AccessToken, error) {
+	if p.recovered != nil {
+		return *p.recovered, nil
+	}
+	return p.fakeTokenProvider.Token(ctx, id)
+}
+
+func (p *marketRecoveryTokens) RefreshIfCurrent(ctx context.Context, observed AccessToken) (AccessToken, error) {
+	token, err := p.fakeTokenProvider.RefreshIfCurrent(ctx, observed)
+	if err == nil {
+		p.recovered = &token
+	}
+	return token, err
+}
+
+func TestObserveMarketInstallationsRecoversOnlyConfirmedOAuthFailure(t *testing.T) {
+	for _, officialRejects := range []bool{true, false} {
+		t.Run(strconv.FormatBool(officialRejects), func(t *testing.T) {
+			var storefrontCalls int
+			client := observationTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+				old := r.Header.Get("Authorization") == "Bearer old"
+				switch r.URL.Path {
+				case "/api/v4/account":
+					if old && officialRejects {
+						w.WriteHeader(http.StatusUnauthorized)
+						return
+					}
+					fmt.Fprint(w, `{"id":42}`)
+				case ownMarketPath:
+					storefrontCalls++
+					if old {
+						w.WriteHeader(http.StatusUnauthorized)
+						return
+					}
+					fmt.Fprint(w, `{"count":0,"integrations":[{"code":"public","type":"widget","is_private":false,"active":true,"status":"installed"}]}`)
+				default:
+					t.Errorf("unexpected request %s", r.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			})
+			provider := &marketRecoveryTokens{fakeTokenProvider: client.tokens.(*fakeTokenProvider)}
+			client.tokens = provider
+			observed, err := client.ObserveMarketInstallations(t.Context(), uuid.New(), []string{"public"})
+			if officialRejects {
+				if err != nil || !observed.Active["public"] || provider.recovered == nil || storefrontCalls != 2 {
+					t.Fatalf("recovery result %+v, error %v, storefront calls %d", observed, err, storefrontCalls)
+				}
+			} else if err == nil || provider.recovered != nil || storefrontCalls != 1 || provider.markedReauth != 0 {
+				t.Fatalf("storefront-only refusal changed authorization, error %v, storefront calls %d", err, storefrontCalls)
 			}
 		})
 	}
