@@ -34,6 +34,8 @@ type InstallationResult struct {
 	ID        uuid.UUID `json:"installation_id"`
 	AccountID int64     `json:"account_id"`
 	Status    string    `json:"status"`
+
+	browserReturnURL string
 }
 
 type OAuthGateway interface {

@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"mime"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/sk1fy/amocrm-pro/internal/transport/httpmiddleware"
@@ -113,9 +115,58 @@ func (h *Handler) Callback(w http.ResponseWriter, r *http.Request) {
 		writeOAuthError(w, status, code, message, retryable)
 		return
 	}
+	if result.browserReturnURL != "" {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		if isBrowserNavigation(r) {
+			http.Redirect(w, r, result.browserReturnURL, http.StatusSeeOther)
+			return
+		}
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
 	_ = json.NewEncoder(w).Encode(result)
+}
+
+func isBrowserNavigation(r *http.Request) bool {
+	if mode := r.Header.Get("Sec-Fetch-Mode"); mode != "" {
+		return mode == "navigate"
+	}
+	qualities := make(map[string]float64)
+	for item := range strings.SplitSeq(strings.Join(r.Header.Values("Accept"), ","), ",") {
+		mediaType, params, err := mime.ParseMediaType(item)
+		if err != nil {
+			continue
+		}
+		quality := 1.0
+		if raw, ok := params["q"]; ok {
+			quality, err = strconv.ParseFloat(raw, 64)
+			if err != nil || !(quality >= 0 && quality <= 1) {
+				continue
+			}
+		}
+		delete(params, "q")
+		if len(params) != 0 {
+			if mediaType != "text/html" || len(params) != 1 || !strings.EqualFold(params["charset"], "utf-8") {
+				continue
+			}
+			mediaType = "text/html;charset=utf-8"
+		}
+		switch mediaType {
+		case "text/html", "text/html;charset=utf-8", "application/json", "application/*", "*/*":
+			qualities[mediaType] = max(qualities[mediaType], quality)
+		}
+	}
+	htmlQuality, hasCharset := qualities["text/html;charset=utf-8"]
+	if !hasCharset {
+		htmlQuality = qualities["text/html"]
+	}
+	for _, mediaType := range []string{"application/json", "application/*", "*/*"} {
+		if jsonQuality, ok := qualities[mediaType]; ok {
+			return htmlQuality > jsonQuality
+		}
+	}
+	return htmlQuality > 0
 }
 
 type oauthErrorBody struct {
