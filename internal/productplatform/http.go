@@ -14,10 +14,11 @@ import (
 )
 
 const (
-	coreIdentity       = wire.CoreIdentity
-	managerBFFIdentity = "spiffe://amocrm-pro/manager-bff"
-	coreEventsPath     = wire.EventsPath
-	managerPath        = "/internal/platform/v1/managers/"
+	coreIdentity        = wire.CoreIdentity
+	managerBFFIdentity  = "spiffe://amocrm-pro/manager-bff"
+	coreEventsPath      = wire.EventsPath
+	managerPath         = "/internal/platform/v1/managers/"
+	marketSnapshotsPath = "/internal/platform/v1/amo-market/snapshots"
 )
 
 func PrivateTLS(certFile, keyFile, clientCAFile string) (*tls.Config, error) {
@@ -53,6 +54,7 @@ func PrivateHandler(core, manager http.Handler) http.Handler {
 	mux.Handle(wire.ActivationPath, requireIdentity(coreIdentity, core))
 	mux.Handle(wire.AccountLicensePath, requireIdentity(coreIdentity, core))
 	mux.Handle(managerPath, requireIdentity(managerBFFIdentity, manager))
+	mux.Handle(marketSnapshotsPath, requireIdentity(managerBFFIdentity, manager))
 	mux.HandleFunc("/internal/platform/v1/managers", http.NotFound)
 	return mux
 }

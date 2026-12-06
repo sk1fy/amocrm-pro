@@ -198,7 +198,7 @@ func commandGrant(kind string) string {
 		return "clients.renew"
 	case productCreateCommandKind, productUpdateCommandKind, companyWorkflowCommandKind, installationDealSettingsCommandKind:
 		return "catalog.manage"
-	case portraitTemplateCommandKind, portraitNicheCreateCommandKind, portraitNicheUpdateCommandKind,
+	case amoMarketSettingsCommandKind, portraitTemplateCommandKind, portraitNicheCreateCommandKind, portraitNicheUpdateCommandKind,
 		portraitNicheDeleteCommandKind, portraitNicheMergeCommandKind:
 		return "configuration.manage"
 	default:
@@ -222,7 +222,7 @@ func requireCommandScope(ctx context.Context, tx pgx.Tx, kind string, episode, a
 		err = tx.QueryRow(ctx, `
 			SELECT EXISTS(SELECT FROM platform_manager.account_memberships WHERE account_id=$1 AND product_id=$2)`,
 			account, product).Scan(&visible)
-	case portraitTemplateCommandKind, portraitNicheCreateCommandKind, portraitNicheUpdateCommandKind,
+	case amoMarketSettingsCommandKind, portraitTemplateCommandKind, portraitNicheCreateCommandKind, portraitNicheUpdateCommandKind,
 		portraitNicheDeleteCommandKind, portraitNicheMergeCommandKind:
 		return nil
 	}

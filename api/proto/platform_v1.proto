@@ -39,6 +39,7 @@ message InstallationSnapshot {
 
 service CoreAccountObservations {
   rpc ObserveAccount(ObserveAccountRequest) returns (AccountObservation);
+  rpc ObserveAmoMarket(ObserveAmoMarketRequest) returns (AccountObservation);
 }
 
 enum AccountObservationComponent {
@@ -58,6 +59,15 @@ message ObserveAccountRequest {
   bool observation_only = 7;
 }
 
+message ObserveAmoMarketRequest {
+  ObserveAccountRequest scope = 1;
+  repeated string public_codes = 2;
+}
+
+message AmoMarketObservation {
+  map<string, bool> active = 1; // Explicit observations for requested public codes.
+}
+
 message AccountObservation {
   google.protobuf.Timestamp observed_at = 1;
   oneof result {
@@ -65,6 +75,7 @@ message AccountObservation {
     CRMUserRoster roster = 3;
     AccountPaymentRequired payment_required = 4;
     AccountCallReport call_report = 5;
+    AmoMarketObservation amo_market = 6;
   }
 }
 

@@ -15,11 +15,6 @@ type platformAccountObservationsServer struct {
 }
 
 func (s *platformAccountObservationsServer) ObserveAccount(ctx context.Context, req *platformpb.ObserveAccountRequest) (*platformpb.AccountObservation, error) {
-	installation, installationErr := uuid.Parse(req.GetCoreInstallationId())
-	integration, integrationErr := uuid.Parse(req.GetIntegrationId())
-	if installationErr != nil || integrationErr != nil {
-		return nil, serviceapi.Fail(serviceapi.InvalidArgument, "invalid account observation scope")
-	}
 	var component serviceapi.AccountObservationComponent
 	switch req.GetComponent() {
 	case platformpb.AccountObservationComponent_ACCOUNT_OBSERVATION_COMPONENT_LICENSE:
@@ -31,8 +26,24 @@ func (s *platformAccountObservationsServer) ObserveAccount(ctx context.Context, 
 	default:
 		return nil, serviceapi.Fail(serviceapi.InvalidArgument, "invalid account observation component")
 	}
+	return s.observe(ctx, req, component, nil)
+}
+
+func (s *platformAccountObservationsServer) ObserveAmoMarket(ctx context.Context, req *platformpb.ObserveAmoMarketRequest) (*platformpb.AccountObservation, error) {
+	if !serviceapi.ValidPublicWidgetCodes(req.GetPublicCodes()) || req.GetScope().GetComponent() != platformpb.AccountObservationComponent_ACCOUNT_OBSERVATION_COMPONENT_UNSPECIFIED {
+		return nil, serviceapi.Fail(serviceapi.InvalidArgument, "invalid amoMarket observation request")
+	}
+	return s.observe(ctx, req.GetScope(), serviceapi.AccountObservationAmoMarket, req.GetPublicCodes())
+}
+
+func (s *platformAccountObservationsServer) observe(ctx context.Context, req *platformpb.ObserveAccountRequest, component serviceapi.AccountObservationComponent, publicCodes []string) (*platformpb.AccountObservation, error) {
+	installation, installationErr := uuid.Parse(req.GetCoreInstallationId())
+	integration, integrationErr := uuid.Parse(req.GetIntegrationId())
+	if installationErr != nil || integrationErr != nil {
+		return nil, serviceapi.Fail(serviceapi.InvalidArgument, "invalid account observation scope")
+	}
 	result, err := s.impl.ObserveAccount(ctx, serviceapi.AccountObservationScope{
-		ObservationOnly: req.GetObservationOnly(), Installation: installation, Integration: integration, Account: req.GetAmoAccountId(),
+		PublicWidgetCodes: publicCodes, ObservationOnly: req.GetObservationOnly(), Installation: installation, Integration: integration, Account: req.GetAmoAccountId(),
 		Generation: int64(req.GetGeneration()), AuthorizationSequence: int64(req.GetAuthorizationSequence()),
 	}, component)
 	if err != nil {
@@ -54,6 +65,8 @@ func (s *platformAccountObservationsServer) ObserveAccount(ctx context.Context, 
 			})
 		}
 		response.Result = &platformpb.AccountObservation_Roster{Roster: roster}
+	case serviceapi.ObservedAmoMarket:
+		response.Result = &platformpb.AccountObservation_AmoMarket{AmoMarket: &platformpb.AmoMarketObservation{Active: observed}}
 	case serviceapi.ObservedAccountCallReport:
 		report := &platformpb.AccountCallReport{TimeZone: observed.TimeZone, Months: make([]*platformpb.AccountCallMonth, 0, len(observed.Months))}
 		for _, month := range observed.Months {

@@ -26,7 +26,7 @@ func (s *AccountObservationService) ObserveAccount(ctx context.Context, scope se
 		(scope.ObservationOnly && (scope.Generation != 0 || scope.AuthorizationSequence != 0)) || (!scope.ObservationOnly && scope.Generation <= 0) || scope.Generation > wire.MaxPosition ||
 		scope.AuthorizationSequence < scope.Generation || scope.AuthorizationSequence > wire.MaxPosition ||
 		(component != serviceapi.AccountObservationIdentity && component != serviceapi.AccountObservationUsers &&
-			(component != serviceapi.AccountObservationCalls || scope.ObservationOnly)) {
+			(scope.ObservationOnly || component != serviceapi.AccountObservationCalls && component != serviceapi.AccountObservationAmoMarket)) {
 		return serviceapi.AccountObservation{}, serviceapi.Fail(serviceapi.InvalidArgument, "invalid account observation scope or component")
 	}
 	before, err := s.checkAuthority(ctx, scope)
@@ -55,6 +55,8 @@ func (s *AccountObservationService) ObserveAccount(ctx context.Context, scope se
 		var users serviceapi.ObservedCRMUserRoster
 		users, providerErr = s.crm.ObserveCRMUsers(ctx, scope.Installation)
 		result = users
+	case serviceapi.AccountObservationAmoMarket:
+		result, providerErr = s.crm.ObserveAmoMarket(ctx, scope.Installation, scope.PublicWidgetCodes)
 	case serviceapi.AccountObservationCalls:
 		result, providerErr = s.crm.ObserveCallReport(ctx, scope.Installation, scope.Account, before.domain, observedAt)
 	}
@@ -82,6 +84,15 @@ func (s *AccountObservationService) ObserveAccount(ctx context.Context, scope se
 		}
 		if upstream != nil && (upstream.Kind == amocrm.ErrorUnauthorized || upstream.Kind == amocrm.ErrorForbidden) {
 			return serviceapi.AccountObservation{}, serviceapi.Fail(serviceapi.ReauthRequired, "amoCRM call analytics access denied")
+		}
+	}
+	if component == serviceapi.AccountObservationAmoMarket && providerErr != nil {
+		if errors.Is(providerErr, amocrm.ErrIncompleteResponse) || errors.Is(providerErr, amocrm.ErrResponseTooLarge) {
+			return serviceapi.AccountObservation{}, serviceapi.Fail(serviceapi.IncompleteResponse, "amoCRM widget list incomplete")
+		}
+		var upstream *amocrm.APIError
+		if errors.As(providerErr, &upstream) && (upstream.Kind == amocrm.ErrorUnauthorized || upstream.Kind == amocrm.ErrorForbidden) {
+			return serviceapi.AccountObservation{}, serviceapi.Fail(serviceapi.ReauthRequired, "amoCRM widget list access denied")
 		}
 	}
 	if providerErr != nil {

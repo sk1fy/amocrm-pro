@@ -1736,6 +1736,111 @@ paths:
             schema:
               $ref: '#/components/schemas/SetInstallationDealSettings'
       description: Единая воронка и начальный этап для новых сделок по установкам.
+  /internal/platform/v1/managers/amo-market/settings:
+    get:
+      operationId: getAmoMarketSettings
+      security:
+      - adminService: []
+      x-platform-grant: configuration.manage
+      parameters:
+      - $ref: '#/components/parameters/Actor'
+      responses:
+        '200':
+          description: Успех
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AmoMarketSettings'
+          headers:
+            ETag:
+              schema:
+                type: string
+                pattern: ^"[1-9][0-9]*"$
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '503':
+          $ref: '#/components/responses/Error503'
+    put:
+      operationId: setAmoMarketSettings
+      security:
+      - adminService: []
+      x-platform-grant: configuration.manage
+      parameters:
+      - $ref: '#/components/parameters/Actor'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/IfMatch'
+      responses:
+        '200':
+          description: Успех
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AmoMarketSettings'
+          headers:
+            ETag:
+              schema:
+                type: string
+                pattern: ^"[1-9][0-9]*"$
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '503':
+          $ref: '#/components/responses/Error503'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '422':
+          $ref: '#/components/responses/Error422'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SetAmoMarketSettings'
+      description: Управляет проверкой amoМаркета при плановом автообновлении аккаунтов.
+  /internal/platform/v1/amo-market/snapshots:
+    get:
+      operationId: readAmoMarketSnapshots
+      description: Серверная доставка снимков amoМаркета по mTLS Manager BFF. Актор сотрудника не передаётся.
+      security:
+      - adminService: []
+      parameters:
+      - name: after
+        in: query
+        required: true
+        schema: {type: string, pattern: '^(0|[1-9][0-9]{0,18})$'}
+      responses:
+        '200':
+          description: Следующий снимок либо пустая выдача
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    maxItems: 1
+                    items:
+                      $ref: '#/components/schemas/AmoMarketSnapshot'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '503':
+          $ref: '#/components/responses/Error503'
+
 components:
   securitySchemes:
     adminService: {type: mutualTLS, description: Закрытый listener проверяет сертификат вызывающего BFF.}
@@ -1796,6 +1901,48 @@ components:
         Retry-After:
           schema: {type: string}
   schemas:
+    AmoMarketSettings:
+      type: object
+      additionalProperties: false
+      required: [enabled, version]
+      properties:
+        enabled: {type: boolean}
+        version: {type: integer, minimum: 1, maximum: 9007199254740991}
+    SetAmoMarketSettings:
+      type: object
+      additionalProperties: false
+      required: [enabled]
+      properties:
+        enabled: {type: boolean}
+    AmoMarketSnapshot:
+      type: object
+      additionalProperties: false
+      required: [id, position, account_id, amo_account_id, name, domain, observed_at, source_epoch, coverage, facts]
+      properties:
+        id: {type: string, format: uuid}
+        position: {type: string, pattern: '^[1-9][0-9]{0,18}$'}
+        account_id: {type: string, format: uuid}
+        amo_account_id: {type: string, pattern: '^[1-9][0-9]{0,18}$'}
+        name: {type: string, minLength: 1, maxLength: 200}
+        domain: {type: string, minLength: 1, maxLength: 100}
+        observed_at: {type: string, format: date-time}
+        source_epoch: {type: string, pattern: '^[0-9a-f]{64}$'}
+        coverage: {type: string, pattern: '^[a-zA-Z0-9._-]{1,64}:[0-9a-f]{64}$'}
+        facts:
+          type: array
+          items: {$ref: '#/components/schemas/AmoMarketFact'}
+    AmoMarketFact:
+      type: object
+      additionalProperties: false
+      required: [code, name, category, mark, active, first_seen_at, observed_at]
+      properties:
+        code: {type: string, pattern: '^[a-z0-9_-]{1,100}$'}
+        name: {type: string, minLength: 1, maxLength: 200}
+        category: {type: string, nullable: true, minLength: 1, maxLength: 100}
+        mark: {type: string, enum: [unknown, partner, ours]}
+        active: {type: boolean}
+        first_seen_at: {type: string, format: date-time}
+        observed_at: {type: string, format: date-time}
     AccountCallReport:
       type: object
       additionalProperties: false
