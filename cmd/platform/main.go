@@ -331,7 +331,7 @@ func loadConfig(getenv func(string) string) (config, error) {
 	if err != nil {
 		return config{}, err
 	}
-	cfg.amoMarket, err = productplatform.ParseAmoMarketConfig(getenv("PLATFORM_AMO_MARKET_ACCOUNTS"), getenv("PLATFORM_AMO_MARKET_REGISTRY"))
+	cfg.amoMarket, err = productplatform.LoadAmoMarketConfig(getenv("PLATFORM_AMO_MARKET_ACCOUNTS"), getenv("PLATFORM_AMO_MARKET_REGISTRY"), getenv("PLATFORM_AMO_MARKET_REGISTRY_FILE"))
 	if err != nil {
 		return config{}, err
 	}

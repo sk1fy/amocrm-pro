@@ -1931,6 +1931,12 @@ components:
         facts:
           type: array
           items: {$ref: '#/components/schemas/AmoMarketFact'}
+        excluded_codes:
+          description: Коды, для которых снимок отзывает видимость связи с аккаунтом.
+          type: array
+          uniqueItems: true
+          maxItems: 10000
+          items: {type: string, pattern: '^[a-z0-9_-]{1,100}$'}
     AmoMarketFact:
       type: object
       additionalProperties: false

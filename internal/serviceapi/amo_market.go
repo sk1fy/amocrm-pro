@@ -2,7 +2,7 @@ package serviceapi
 
 import "regexp"
 
-const MaxPublicWidgetCodes = 100
+const MaxPublicWidgetCodes = 4000
 
 var publicWidgetCode = regexp.MustCompile(`^[a-z0-9_-]{1,100}$`)
 

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -23,12 +24,13 @@ import (
 )
 
 type marketFixtureGateway struct {
-	mu      sync.Mutex
-	calls   int
-	active  map[string]bool
-	failure codes.Code
-	entered chan struct{}
-	resume  chan struct{}
+	mu       sync.Mutex
+	calls    int
+	active   map[string]bool
+	excluded []string
+	failure  codes.Code
+	entered  chan struct{}
+	resume   chan struct{}
 }
 
 func (*marketFixtureGateway) ObserveAccount(context.Context, *pb.ObserveAccountRequest, ...grpc.CallOption) (*pb.AccountObservation, error) {
@@ -38,12 +40,12 @@ func (*marketFixtureGateway) ObserveAccount(context.Context, *pb.ObserveAccountR
 func (g *marketFixtureGateway) ObserveAmoMarket(ctx context.Context, req *pb.ObserveAmoMarketRequest, _ ...grpc.CallOption) (*pb.AccountObservation, error) {
 	if req.Scope.GetAmoAccountId() != 2542 || req.Scope.GetGeneration() == 0 ||
 		req.Scope.GetAuthorizationSequence() == 0 || req.Scope.GetObservationOnly() ||
-		len(req.PublicCodes) != 2 || req.PublicCodes[0] != "fixture-pending" || req.PublicCodes[1] != "fixture-public" {
+		!req.GetIncludeMarketInstallations() || len(req.PublicCodes) != 2 || req.PublicCodes[0] != "fixture-pending" || req.PublicCodes[1] != "fixture-public" {
 		return nil, status.Error(codes.InvalidArgument, "unexpected fixture scope")
 	}
 	g.mu.Lock()
 	g.calls++
-	entered, resume, active, failure := g.entered, g.resume, g.active, g.failure
+	entered, resume, active, excluded, failure := g.entered, g.resume, g.active, g.excluded, g.failure
 	g.entered, g.resume = nil, nil
 	g.mu.Unlock()
 	if entered != nil {
@@ -58,7 +60,7 @@ func (g *marketFixtureGateway) ObserveAmoMarket(ctx context.Context, req *pb.Obs
 		return nil, status.Error(failure, "fixture source failure")
 	}
 	return &pb.AccountObservation{
-		ObservedAt: timestamppb.Now(), Result: &pb.AccountObservation_AmoMarket{AmoMarket: &pb.AmoMarketObservation{Active: active}},
+		ObservedAt: timestamppb.Now(), Result: &pb.AccountObservation_AmoMarket{AmoMarket: &pb.AmoMarketObservation{Active: active, ExcludedCodes: excluded, MarketInstallationsChecked: true, VisibilityChecked: true}},
 	}, nil
 }
 
@@ -87,12 +89,14 @@ func TestPlatformAmoMarketScheduleAndDelivery(t *testing.T) {
 	var account uuid.UUID
 	mustManager(t, owner.QueryRow(ctx, `SELECT id FROM platform_lifecycle.accounts WHERE amo_account_id=2542`).Scan(&account))
 	_, err = owner.Exec(ctx, `INSERT INTO platform_manager.account_identities(account_id,current_domain,display_name,observed_at)
-		VALUES($1,'fixture-market.amocrm.test',$2,now())`, account, strings.Repeat("a", 198)+" \tMore")
+		VALUES($1,'fixture-market.amocrm.ru',$2,now())`, account, strings.Repeat("a", 198)+" \tMore")
 	mustManager(t, err)
 
 	cfg, err := ParseManagerOptions("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8", "UTC")
 	mustManager(t, err)
-	cfg.AmoMarket, err = ParseAmoMarketConfig("2542", `{"version":"fixture-v1","widgets":[{"code":"fixture-public","name":"Public fixture","mark":"partner","removal_verified":true},{"code":"fixture-pending","name":"Unverified fixture","mark":"unknown"}]}`)
+	catalogPath := filepath.Join(t.TempDir(), "catalog.json")
+	mustManager(t, os.WriteFile(catalogPath, []byte(`{"version":"fixture-v1","widgets":[{"code":"fixture-public","name":"Public fixture","mark":"partner","removal_verified":true},{"code":"fixture-pending","name":"Unverified fixture","mark":"unknown"}]}`), 0600))
+	cfg.AmoMarket, err = LoadAmoMarketConfig("all-eligible", "", catalogPath)
 	mustManager(t, err)
 	server := httptest.NewServer(ManagerHandler(jobs, cfg, true))
 	t.Cleanup(server.Close)
@@ -132,6 +136,19 @@ func TestPlatformAmoMarketScheduleAndDelivery(t *testing.T) {
 
 	enable := newManagerTestCommand(uuid.Nil, 1)
 	managerRequest(t, http.DefaultClient, http.MethodPut, settings, writer, enable, `{"enabled":true}`, http.StatusOK)
+	filePilot, err := LoadAmoMarketConfig("2542", "", catalogPath)
+	mustManager(t, err)
+	observer.SetAmoMarket(filePilot)
+	_, err = owner.Exec(ctx, `UPDATE platform_manager.account_identities SET current_domain='fixture-market.kommo.com' WHERE account_id=$1`, account)
+	mustManager(t, err)
+	mustManager(t, observer.enroll(ctx, false))
+	mustManager(t, owner.QueryRow(ctx, "SELECT count(*) FROM platform_manager.account_refresh_slots WHERE component='amo_market'").Scan(&marketSlots))
+	if marketSlots != 0 {
+		t.Fatalf("file pilot enrolled a non-Russian account: %d", marketSlots)
+	}
+	_, err = owner.Exec(ctx, `UPDATE platform_manager.account_identities SET current_domain='fixture-market.amocrm.ru' WHERE account_id=$1`, account)
+	mustManager(t, err)
+	observer.SetAmoMarket(cfg.AmoMarket)
 	managerRequest(t, http.DefaultClient, http.MethodPut, settings, writer, enable, `{"enabled":true}`, http.StatusOK)
 	managerRequest(t, http.DefaultClient, http.MethodGet, server.URL+enable.receiptPath(), writer, managerTestCommand{}, "", http.StatusOK)
 	mustManager(t, observer.enroll(ctx, false))
@@ -192,7 +209,7 @@ func TestPlatformAmoMarketScheduleAndDelivery(t *testing.T) {
 	mustManager(t, err)
 	defer func() { _ = legacy.Rollback(ctx) }()
 	mustManager(t, lockRefreshSlot(ctx, legacy, account, refreshAmoMarket))
-	scope, err := amoMarketSource(ctx, legacy, account)
+	scope, err := amoMarketSource(ctx, legacy, account, true)
 	mustManager(t, err)
 	legacyJob, err := joinAccountRefresh(ctx, legacy, account, refreshAmoMarket, scope)
 	mustManager(t, err)
@@ -270,9 +287,24 @@ func TestPlatformAmoMarketScheduleAndDelivery(t *testing.T) {
 	if failed.Position != partial.Position {
 		t.Fatalf("failed source generated snapshot: %+v", failed)
 	}
-	removed := check(map[string]bool{"fixture-public": false}, codes.OK, queue.Succeeded)
-	if removed.Facts[0].Active || removed.Position == partial.Position {
-		t.Fatalf("explicit false did not close installed public widget: %+v", removed)
+	unchanged := check(map[string]bool{"fixture-public": false}, codes.OK, queue.Succeeded)
+	if !unchanged.Facts[0].Active || !unchanged.Facts[0].ObservedAt.Equal(initial.Facts[0].ObservedAt) {
+		t.Fatalf("catalogue alone authorized removal: %+v", unchanged)
+	}
+	fixture.mu.Lock()
+	fixture.active, fixture.excluded = nil, []string{"fixture-public"}
+	fixture.mu.Unlock()
+	waitForJob(schedule(), queue.Succeeded)
+	private := readSnapshot(0)
+	if len(private.ExcludedCodes) != 1 || private.ExcludedCodes[0] != "fixture-public" {
+		t.Fatalf("private widget was not explicitly withdrawn: %+v", private)
+	}
+	fixture.mu.Lock()
+	fixture.excluded = nil
+	fixture.mu.Unlock()
+	waitForJob(schedule(), queue.Succeeded)
+	if latest := readSnapshot(0); len(latest.ExcludedCodes) != 1 {
+		t.Fatalf("absence re-exposed excluded widget: %+v", latest)
 	}
 	reinstalled := check(map[string]bool{"fixture-public": true}, codes.OK, queue.Succeeded)
 	if !reinstalled.Facts[0].Active || !reinstalled.Facts[0].FirstSeenAt.Equal(initial.Facts[0].FirstSeenAt) {

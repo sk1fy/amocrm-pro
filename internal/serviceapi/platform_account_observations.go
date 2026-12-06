@@ -18,12 +18,13 @@ const (
 )
 
 type AccountObservationScope struct {
-	PublicWidgetCodes         []string
-	ObservationOnly           bool
-	Installation, Integration uuid.UUID
-	Account                   int64
-	Generation                int64
-	AuthorizationSequence     int64
+	PublicWidgetCodes          []string
+	IncludeMarketInstallations bool
+	ObservationOnly            bool
+	Installation, Integration  uuid.UUID
+	Account                    int64
+	Generation                 int64
+	AuthorizationSequence      int64
 }
 
 type ObservedAccountIdentity struct {
@@ -102,3 +103,11 @@ type AccountObservation struct {
 type CoreAccountObservations interface {
 	ObserveAccount(context.Context, AccountObservationScope, AccountObservationComponent) (AccountObservation, error)
 }
+
+// ObservedMarketInstallations lists public account installations and explicit visibility exclusions.
+type ObservedMarketInstallations struct {
+	Active   ObservedAmoMarket
+	Excluded []string
+}
+
+func (ObservedMarketInstallations) isAccountObservation() {}

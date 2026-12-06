@@ -2,8 +2,10 @@ package amocrm
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/sk1fy/amocrm-pro/internal/serviceapi"
@@ -98,4 +100,109 @@ func (c *Client) ObserveAmoMarket(ctx context.Context, installation uuid.UUID, c
 		}
 	}
 	return nil, ErrIncompleteResponse
+}
+
+const ownMarketPath = "/ajax/settings/widgets/category/own_integrations/1"
+
+type ownMarketWidget struct {
+	Code    string `json:"code"`
+	Type    string `json:"type"`
+	Status  string `json:"status"`
+	Private *bool  `json:"is_private"`
+	Active  *bool  `json:"active"`
+}
+
+func (c *Client) ObserveMarketInstallations(ctx context.Context, installation uuid.UUID, codes []string) (serviceapi.ObservedMarketInstallations, error) {
+	var observation serviceapi.ObservedMarketInstallations
+	if !serviceapi.ValidPublicWidgetCodes(codes) {
+		return observation, ErrIncompleteResponse
+	}
+	access, err := c.tokens.Token(ctx, installation)
+	if err != nil {
+		return observation, err
+	}
+	public := make(map[string]bool, len(codes))
+	for _, code := range codes {
+		public[code] = true
+	}
+	observation.Active = make(serviceapi.ObservedAmoMarket)
+	const limit, maxPages = 19, 128
+	seen := make(map[string]bool)
+	total, loaded := -1, 0
+	for page := 0; page < maxPages; page++ {
+		rows, count, err := c.readMarketInstallationsPage(ctx, access, limit, page*limit)
+		if err != nil {
+			return serviceapi.ObservedMarketInstallations{}, err
+		}
+		if total != -1 && total != count || count < 0 || count > maxPages*limit ||
+			page > 0 && len(rows) > limit || count > 0 && (loaded+len(rows) > count || len(rows) == 0) {
+			return serviceapi.ObservedMarketInstallations{}, ErrIncompleteResponse
+		}
+		total = count
+		for _, row := range rows {
+			if row.Code != "" {
+				if seen[row.Code] {
+					return serviceapi.ObservedMarketInstallations{}, ErrIncompleteResponse
+				}
+				seen[row.Code] = true
+			}
+			if !public[row.Code] {
+				continue
+			}
+			switch {
+			case row.Private == nil || *row.Private || row.Type != "widget":
+				observation.Excluded = append(observation.Excluded, row.Code)
+			case row.Status == "installed" && row.Active != nil && *row.Active:
+				observation.Active[row.Code] = true
+			}
+		}
+		loaded += len(rows)
+		// amoCRM also serves a complete unpaginated storefront (count=0,
+		// with more than the requested limit in the first response).
+		if count > 0 && loaded == count || count == 0 && len(rows) != limit {
+			return observation, nil
+		}
+		if len(rows) != limit {
+			return serviceapi.ObservedMarketInstallations{}, ErrIncompleteResponse
+		}
+	}
+	return serviceapi.ObservedMarketInstallations{}, ErrIncompleteResponse
+}
+
+func (c *Client) readMarketInstallationsPage(ctx context.Context, access AccessToken, limit, offset int) ([]ownMarketWidget, int, error) {
+	if err := c.waitBudget(ctx, access); err != nil {
+		return nil, 0, err
+	}
+	path := fmt.Sprintf("%s?limit=%d&offset=%d", ownMarketPath, limit, offset)
+	status, headers, response, err := c.request(ctx, access, http.MethodGet, path, nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	if status != http.StatusOK {
+		return nil, 0, classifyResponse(status, headers, time.Now())
+	}
+	var page struct {
+		Count        *int            `json:"count"`
+		Integrations json.RawMessage `json:"integrations"`
+	}
+	if json.Unmarshal(response, &page) != nil || page.Count == nil || len(page.Integrations) == 0 {
+		return nil, 0, ErrIncompleteResponse
+	}
+	var rows []ownMarketWidget
+	switch page.Integrations[0] {
+	case '[':
+		err = json.Unmarshal(page.Integrations, &rows)
+	case '{':
+		var indexed map[string]ownMarketWidget
+		err = json.Unmarshal(page.Integrations, &indexed)
+		for _, row := range indexed {
+			rows = append(rows, row)
+		}
+	default:
+		return nil, 0, ErrIncompleteResponse
+	}
+	if err != nil {
+		return nil, 0, ErrIncompleteResponse
+	}
+	return rows, *page.Count, nil
 }

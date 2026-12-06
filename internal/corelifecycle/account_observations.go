@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -56,7 +57,14 @@ func (s *AccountObservationService) ObserveAccount(ctx context.Context, scope se
 		users, providerErr = s.crm.ObserveCRMUsers(ctx, scope.Installation)
 		result = users
 	case serviceapi.AccountObservationAmoMarket:
-		result, providerErr = s.crm.ObserveAmoMarket(ctx, scope.Installation, scope.PublicWidgetCodes)
+		if scope.IncludeMarketInstallations {
+			if !strings.HasSuffix(before.domain, ".amocrm.ru") {
+				return serviceapi.AccountObservation{}, serviceapi.Fail(serviceapi.PermissionDenied, "outside the Russian amoMarket")
+			}
+			result, providerErr = s.crm.ObserveMarketInstallations(ctx, scope.Installation, scope.PublicWidgetCodes)
+		} else {
+			result, providerErr = s.crm.ObserveAmoMarket(ctx, scope.Installation, scope.PublicWidgetCodes)
+		}
 	case serviceapi.AccountObservationCalls:
 		result, providerErr = s.crm.ObserveCallReport(ctx, scope.Installation, scope.Account, before.domain, observedAt)
 	}
