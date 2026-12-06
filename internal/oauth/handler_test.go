@@ -171,6 +171,57 @@ func TestCallbackCreatesInstallationAndMapsErrors(t *testing.T) {
 	}
 }
 
+func TestCallbackReturnsCompactFieldsBrowserToWidget(t *testing.T) {
+	const widgetURL = "https://tenant.amocrm.ru/amo-market/#rkrs_compact_fields"
+	result := InstallationResult{ID: uuid.New(), AccountID: 7, Status: "active", browserReturnURL: widgetURL}
+	for _, test := range []struct {
+		name, fetchMode, accept, query string
+		status                         int
+	}{
+		{"browser navigation", "navigate", "", "state=fixture", http.StatusSeeOther},
+		{"browser without fetch metadata", "", "text/html,application/xhtml+xml,*/*;q=0.8", "state=fixture", http.StatusSeeOther},
+		{"API client", "", "application/json", "state=fixture", http.StatusCreated},
+		{"API client rejects HTML", "", "application/json, text/html;q=0", "state=fixture", http.StatusCreated},
+		{"API client rejects UTF-8 HTML", "", "text/html;charset=iso-8859-1, application/json;q=0.9", "state=fixture", http.StatusCreated},
+		{"browser explicitly accepts UTF-8 HTML", "", "text/html;charset=UTF-8, application/json;q=0.9", "state=fixture", http.StatusSeeOther},
+		{"specific HTML rejection overrides generic acceptance", "", "text/html;charset=UTF-8;q=0, text/html, application/json;q=0.5", "state=fixture", http.StatusCreated},
+		{"specific HTML acceptance overrides generic rejection", "", "text/html;q=0, text/html;charset=UTF-8, application/json;q=0.5", "state=fixture", http.StatusSeeOther},
+		{"API client prefers JSON", "", "text/html;q=0.5, application/json", "state=fixture", http.StatusCreated},
+		{"API client prefers applications", "", "application/*, text/html;q=0.1", "state=fixture", http.StatusCreated},
+		{"API client prefers wildcard", "", "*/*, text/html;q=0.1", "state=fixture", http.StatusCreated},
+		{"browser prefers HTML to explicit JSON", "", "*/*, application/json;q=0.1, text/html;q=0.5", "state=fixture", http.StatusSeeOther},
+		{"script request", "cors", "text/html", "state=fixture", http.StatusCreated},
+		{"amoMarket install", "navigate", "text/html", "from_widget=1", http.StatusCreated},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			h := testHandler(fakeFlow{
+				callback: func(context.Context, string, string, string) (InstallationResult, error) {
+					return result, nil
+				},
+				install: func(context.Context, string, string, string) (InstallationResult, error) {
+					return InstallationResult{ID: result.ID, AccountID: result.AccountID, Status: result.Status}, nil
+				},
+			}, nil)
+			req := httptest.NewRequest(http.MethodGet, "/oauth/amocrm/callback?code=fixture&referer=tenant.amocrm.ru&"+test.query, nil)
+			req.Header.Set("Sec-Fetch-Mode", test.fetchMode)
+			req.Header.Set("Accept", test.accept)
+			w := httptest.NewRecorder()
+			h.Callback(w, req)
+			if w.Code != test.status {
+				t.Fatalf("status = %d, want %d: %s", w.Code, test.status, w.Body.String())
+			}
+			if test.status == http.StatusSeeOther {
+				if w.Header().Get("Location") != widgetURL ||
+					w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Referrer-Policy") != "no-referrer" {
+					t.Fatalf("unexpected redirect headers: %v", w.Header())
+				}
+			} else if w.Header().Get("Location") != "" || strings.Contains(w.Body.String(), widgetURL) {
+				t.Fatalf("redirect leaked into the JSON response: headers=%v body=%s", w.Header(), w.Body.String())
+			}
+		})
+	}
+}
+
 func TestCallbackDeniedConsumesStateAndUsesGenericEnvelope(t *testing.T) {
 	consumed := ""
 	h := testHandler(fakeFlow{}, func(_ context.Context, state string) { consumed = state })

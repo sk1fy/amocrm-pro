@@ -90,7 +90,7 @@ func TestServiceCallbackConsumesStateOnceConcurrently(t *testing.T) {
 	for result := range results {
 		if result.ID != uuid.Nil {
 			nonEmptyResults++
-			if result.AccountID != 501 || result.Status != "active" {
+			if result.AccountID != 501 || result.Status != "active" || result.browserReturnURL != "" {
 				t.Fatalf("unexpected successful callback result: %#v", result)
 			}
 		}
@@ -104,7 +104,16 @@ func TestServiceCallbackAtomicallyPersistsAuthorization(t *testing.T) {
 	pool := testkitPostgresForServiceCallback(t)
 	keys := oauthTestKeyRing(t)
 	store := NewStore(pool, keys)
-	integration := oauthTestIntegration(t, store)
+	integration, err := store.EnsureIntegration(context.Background(), IntegrationInput{
+		Code:          "rkrs_compact_fields",
+		ClientID:      uuid.NewString(),
+		ClientSecret:  "synthetic-client-secret",
+		RedirectURI:   "https://service.example.test/oauth/amocrm/callback",
+		WebhookEvents: []string{"update_lead", "add_contact"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	state, _, err := store.CreateState(context.Background(), integration.ID, "/widget/authorized", time.Minute)
 	if err != nil {
 		t.Fatal(err)
@@ -152,6 +161,9 @@ func TestServiceCallbackAtomicallyPersistsAuthorization(t *testing.T) {
 	}
 	if result.ID == uuid.Nil || result.AccountID != 90210 || result.Status != "active" {
 		t.Fatalf("unexpected installation result: %#v", result)
+	}
+	if result.browserReturnURL != "https://callback-success.amocrm.ru/amo-market/#rkrs_compact_fields" {
+		t.Fatalf("browser return URL = %q", result.browserReturnURL)
 	}
 	if exchangeAccountDomain != "callback-success.amocrm.ru" ||
 		exchangeClientID != integration.ClientID ||

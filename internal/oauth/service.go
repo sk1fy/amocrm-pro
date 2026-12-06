@@ -75,6 +75,11 @@ func (s *Service) Callback(ctx context.Context, rawState, code, referer string) 
 		return InstallationResult{}, err
 	}
 	result, err := s.authorize(ctx, state.Integration, accountURL.Host, code)
+	if err == nil && state.Integration.Code == "rkrs_compact_fields" {
+		accountURL.Path = "/amo-market/"
+		accountURL.Fragment = state.Integration.Code
+		result.browserReturnURL = accountURL.String()
+	}
 	return result, withCallbackOutcome(err, callbackConsumed)
 }
 

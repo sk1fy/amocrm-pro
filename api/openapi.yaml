@@ -124,7 +124,9 @@ paths:
         account lookup, persistence, cancellation and deadline failures return
         502 unavailable with retryable=false and a restart instruction. A
         consumed state or claimed code is never reopened; restart authorization
-        to obtain a new state and code.
+        to obtain a new state and code. Browser navigation after successful
+        stateful authorization of `rkrs_compact_fields` opens its amoMarket
+        settings in the authorized account. Other successful callbacks return JSON.
       parameters:
         - $ref: '#/components/parameters/RequestID'
         - name: state
@@ -177,6 +179,17 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/InstallationResult'
+        '303':
+          description: Browser navigation to the Compact Fields settings in the authorized account.
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+            Location:
+              description: HTTPS URL of the widget settings in amoMarket.
+              required: true
+              schema:
+                type: string
+                format: uri
         '400':
           $ref: '#/components/responses/OAuthError'
         '403':
