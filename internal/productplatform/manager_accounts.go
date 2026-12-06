@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sk1fy/amocrm-pro/internal/apicontract"
 )
 
 const (
@@ -366,8 +367,16 @@ func readAccountSnapshotItems(ctx context.Context, tx pgx.Tx, after accountSeek,
 }
 
 func readAccountDetail(ctx context.Context, db accountScopeReader, id uuid.UUID, actions []accountCapability) (json.RawMessage, int64, error) {
+	return readAccountDetailWithReauthorization(ctx, db, id, actions, "")
+}
+
+func readAccountDetailWithReauthorization(ctx context.Context, db accountScopeReader, id uuid.UUID, actions []accountCapability, corePublicOrigin string) (json.RawMessage, int64, error) {
 	var body json.RawMessage
 	var version int64
+	startURL := ""
+	if corePublicOrigin != "" {
+		startURL = corePublicOrigin + apicontract.OAuthStart.Path
+	}
 	err := db.QueryRow(ctx, `
 		SELECT `+accountSummaryJSON+` || `+accountLicenseJSON+` || jsonb_build_object(
 			'feedback_product_ids',ARRAY(SELECT product_id FROM platform_manager.widget_feedback WHERE account_id=a.account_id ORDER BY product_id),
@@ -381,12 +390,24 @@ func readAccountDetail(ctx context.Context, db accountScopeReader, id uuid.UUID,
                     jsonb_build_object('occurred_at',c.occurred_at,'source',c.source,'previous',c.previous,'current',c.current,'reason',c.reason)
                     END FROM platform_manager.account_classification_changes c WHERE c.account_id=a.account_id
                     ORDER BY c.version DESC LIMIT 1),
+                'market_reauthorization',CASE WHEN $4<>'' AND p.classification IS DISTINCT FROM 'Запрет работы' THEN (
+                    SELECT jsonb_agg(jsonb_build_object(
+                        'name',d.product_name,
+                        'url',$4||'?installation_id='||d.installation_id::text||'&lifecycle_sequence='||
+                            COALESCE(ci.lifecycle_sequence,k.sequence,0)::text
+                    ) ORDER BY d.product_name,d.installation_id)
+                    FROM platform_manager.installation_directory d
+                    LEFT JOIN platform_lifecycle.cursors k ON k.installation_id=d.installation_id AND k.generation=d.generation
+                    LEFT JOIN platform_manager.core_inventory ci ON ci.installation_id=d.installation_id
+                      AND (k.sequence IS NULL OR ci.lifecycle_sequence>=k.sequence)
+                    WHERE d.account_id=a.account_id AND d.lifecycle='current' AND d.authorization='reauth_required'
+                ) END,
                 'subscription',(SELECT to_jsonb(s)-ARRAY['account_id','version','action','valid_until'] FROM platform_manager.account_subscriptions s WHERE s.account_id=a.account_id),
                 'previous_subscription',(SELECT jsonb_build_object('plan',r.plan,'ends_on',r.ends_on,'seats',r.seats,'deal_id',r.deal_id,
                      'changed_at',r.changed_at,'state','revoked') FROM platform_manager.account_subscription_revisions r
                      WHERE r.account_id=a.account_id AND action='revoke' ORDER BY version DESC LIMIT 1))),
 			COALESCE(p.version,1)
-		FROM platform_manager.visible_accounts a `+accountObservationJoins+accountLicenseTermsJoins+` WHERE a.account_id=$1`, id, actions, technicalAccountTariffID).Scan(&body, &version)
+		FROM platform_manager.visible_accounts a `+accountObservationJoins+accountLicenseTermsJoins+` WHERE a.account_id=$1`, id, actions, technicalAccountTariffID, startURL).Scan(&body, &version)
 	return body, version, accountReadError(err)
 }
 

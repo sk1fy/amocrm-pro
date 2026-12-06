@@ -50,12 +50,28 @@ func (s *Service) Start(ctx context.Context, integrationCode, returnURL string) 
 	if err != nil {
 		return "", err
 	}
+	return s.authorizationURL(integration.ClientID, state)
+}
+
+func (s *Service) StartReauthorization(ctx context.Context, installation uuid.UUID, sequence int64) (string, error) {
+	target, err := s.store.reauthorizationTarget(ctx, installation, sequence)
+	if err != nil {
+		return "", err
+	}
+	state, _, err := s.store.createState(ctx, target.integration, "", s.stateTTL, reauthorizationScope{installation, sequence, target.revision})
+	if err != nil {
+		return "", err
+	}
+	return s.authorizationURL(target.clientID, state)
+}
+
+func (s *Service) authorizationURL(clientID, state string) (string, error) {
 	authorize, err := url.Parse(s.authorizeURL)
 	if err != nil {
 		return "", err
 	}
 	query := authorize.Query()
-	query.Set("client_id", integration.ClientID)
+	query.Set("client_id", clientID)
 	query.Set("state", state)
 	query.Set("mode", "popup")
 	authorize.RawQuery = query.Encode()
@@ -74,8 +90,23 @@ func (s *Service) Callback(ctx context.Context, rawState, code, referer string) 
 	if err != nil {
 		return InstallationResult{}, err
 	}
-	result, err := s.authorize(ctx, state.Integration, accountURL.Host, code)
-	if err == nil && state.Integration.Code == "rkrs_compact_fields" {
+	if state.Reauthorization.installation != uuid.Nil {
+		target, err := s.store.reauthorizationTarget(ctx, state.Reauthorization.installation, state.Reauthorization.sequence)
+		if err != nil {
+			return InstallationResult{}, withCallbackOutcome(err, callbackConsumed)
+		}
+		targetURL, err := amocrm.AccountBaseURL(target.domain)
+		if err != nil || targetURL.Host != accountURL.Host || target.integration != state.Integration.ID ||
+			!target.revision.Equal(state.Reauthorization.revision) {
+			return InstallationResult{}, ErrInvalidState
+		}
+	}
+	secret, err := s.decryptSecret(state.Integration)
+	if err != nil {
+		return InstallationResult{}, withCallbackOutcome(err, callbackConsumed)
+	}
+	result, err := s.exchangeAndSave(ctx, state.Integration, accountURL.Host, code, secret, state.Reauthorization)
+	if err == nil && (state.Reauthorization.installation != uuid.Nil || state.Integration.Code == "rkrs_compact_fields") {
 		accountURL.Path = "/amo-market/"
 		accountURL.Fragment = state.Integration.Code
 		result.browserReturnURL = accountURL.String()
@@ -129,7 +160,7 @@ func (s *Service) InstallCallback(ctx context.Context, rawClientID, code, refere
 	if err := s.store.ClaimInstallCode(ctx, integration.ID, code, installCodeTTL); err != nil {
 		return InstallationResult{}, err
 	}
-	result, err := s.exchangeAndSave(ctx, integration, accountURL.Host, code, clientSecret)
+	result, err := s.exchangeAndSave(ctx, integration, accountURL.Host, code, clientSecret, reauthorizationScope{})
 	return result, withCallbackOutcome(err, callbackConsumed)
 }
 
@@ -145,15 +176,7 @@ func (s *Service) decryptSecret(integration Integration) ([]byte, error) {
 	return clientSecret, nil
 }
 
-func (s *Service) authorize(ctx context.Context, integration Integration, accountDomain, code string) (InstallationResult, error) {
-	secret, err := s.decryptSecret(integration)
-	if err != nil {
-		return InstallationResult{}, err
-	}
-	return s.exchangeAndSave(ctx, integration, accountDomain, code, secret)
-}
-
-func (s *Service) exchangeAndSave(ctx context.Context, integration Integration, accountDomain, code string, clientSecret []byte) (InstallationResult, error) {
+func (s *Service) exchangeAndSave(ctx context.Context, integration Integration, accountDomain, code string, clientSecret []byte, scope reauthorizationScope) (InstallationResult, error) {
 	requestContext, cancel := context.WithTimeout(ctx, s.requestTTL)
 	token, err := s.gateway.ExchangeCode(
 		requestContext,
@@ -173,7 +196,7 @@ func (s *Service) exchangeAndSave(ctx context.Context, integration Integration, 
 			if account.ID <= 0 {
 				err = errors.New("amoCRM returned invalid account id")
 			} else {
-				result, saveErr := s.store.SaveInstallation(ctx, integration, account, accountDomain, token)
+				result, saveErr := s.store.saveInstallation(ctx, integration, account, accountDomain, token, scope)
 				cancel()
 				return result, saveErr
 			}

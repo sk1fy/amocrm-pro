@@ -223,7 +223,11 @@ func (m managerHTTP) account(w http.ResponseWriter, r *http.Request, env manager
 		}
 		capabilities = append(capabilities, capability)
 	}
-	body, version, err := readAccountDetail(r.Context(), m.store.pool, id, capabilities)
+	var origin string
+	if env.Actor.Grants["clients.write"] {
+		origin = m.options.CorePublicOrigin
+	}
+	body, version, err := readAccountDetailWithReauthorization(r.Context(), m.store.pool, id, capabilities, origin)
 	if err != nil {
 		writeManagerStoreError(w, env.RequestID, err)
 		return

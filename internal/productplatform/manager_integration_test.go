@@ -39,7 +39,7 @@ func TestPlatformManagerAcrossReplicas(t *testing.T) {
 	defer owner.Close()
 	pilot := managerPilot{ctx: ctx, owner: owner}
 	pilot.fixture(t)
-	first := startManagerProcess(t)
+	first := startManagerProcess(t, "PLATFORM_CORE_PUBLIC_ORIGIN=https://core.example.invalid")
 	second := startManagerProcess(t)
 	certs := os.Getenv("PLATFORM_TEST_CERTS_DIR")
 	manager, core := tlsClient(t, certs, "manager-bff"), tlsClient(t, certs, "core")
@@ -85,6 +85,91 @@ func TestPlatformManagerAcrossReplicas(t *testing.T) {
 		reinstalled.ProductName != "Pilot % Review" || reinstalled.Activation != "unavailable" {
 		t.Fatalf("reinstall lost scoped lifecycle or term provenance: %+v", reinstalled)
 	}
+	// The link must contain the Core installation ID, rather than the
+	// manager episode ID, and the current lifecycle sequence.
+	accountPath := first.private + managerPath + "accounts/" + reinstalled.Account.String()
+	type reauthorizationResult struct {
+		Links []struct {
+			Name string `json:"name"`
+			URL  string `json:"url"`
+		} `json:"market_reauthorization"`
+	}
+	writerDetail := managerRequest(t, manager, http.MethodGet, accountPath, subject,
+		managerTestCommand{}, "", http.StatusOK)
+	var authorized reauthorizationResult
+	mustManager(t, json.Unmarshal(writerDetail.body, &authorized))
+	if len(authorized.Links) != 1 || authorized.Links[0].Name != reinstalled.ProductName {
+		t.Fatalf("unexpected reauthorization links: %+v", authorized.Links)
+	}
+	link, err := url.Parse(authorized.Links[0].URL)
+	mustManager(t, err)
+	var sequence int64
+	mustManager(t, owner.QueryRow(ctx, `SELECT sequence FROM platform_lifecycle.cursors WHERE installation_id=$1`,
+		pilot.installation).Scan(&sequence))
+	if link.Host != "core.example.invalid" || link.Path != "/oauth/amocrm/start" ||
+		link.Query().Get("installation_id") != pilot.installation.String() ||
+		link.Query().Get("lifecycle_sequence") != strconv.FormatInt(sequence, 10) {
+		t.Fatalf("link is not scoped to the current Core installation: %v", link)
+	}
+	readerDetail := managerRequest(t, manager, http.MethodGet, accountPath,
+		managerTestActor{subject: uuid.New(), version: 1, grants: []string{"clients.read"}},
+		managerTestCommand{}, "", http.StatusOK)
+	var readOnly reauthorizationResult
+	mustManager(t, json.Unmarshal(readerDetail.body, &readOnly))
+	if len(readOnly.Links) != 0 {
+		t.Fatalf("read-only manager received reauthorization links: %+v", readOnly.Links)
+	}
+	legacy := uuid.New()
+	_, err = owner.Exec(ctx, `
+		INSERT INTO platform_lifecycle.products(id,code,display_name,line) VALUES(gen_random_uuid(),'legacy-reauth','Legacy reauth','PRO');
+		INSERT INTO platform_lifecycle.product_trial_revisions(product_id,version,rule)
+			SELECT id,1,'none' FROM platform_lifecycle.products WHERE code='legacy-reauth';
+		UPDATE platform_lifecycle.products SET catalog_version=1,catalog_policy_version=1,links='[]',availability='active'
+			WHERE code='legacy-reauth';`)
+	mustManager(t, err)
+	_, err = owner.Exec(ctx, `
+		INSERT INTO platform_manager.core_inventory(
+			installation_id,account_id,integration_id,product_id,registered_at,observed_at,
+			current,lifecycle_sequence,observation_only,auth_state)
+		SELECT $1::uuid,$2::uuid,$3::uuid,id,now(),now(),true,0::bigint,true,'reauth_required'
+		FROM platform_lifecycle.products WHERE code='legacy-reauth'
+		UNION ALL SELECT $4::uuid,$2::uuid,$5::uuid,$6::uuid,now(),now(),true,$7::bigint,false,'reauth_required'`,
+		legacy, reinstalled.Account, uuid.New(), pilot.installation, pilot.integration, pilot.product, sequence+1)
+	mustManager(t, err)
+	inventoryDetail := managerRequest(t, manager, http.MethodGet, accountPath, subject,
+		managerTestCommand{}, "", http.StatusOK)
+	var inventory reauthorizationResult
+	mustManager(t, json.Unmarshal(inventoryDetail.body, &inventory))
+	if len(inventory.Links) != 2 {
+		t.Fatalf("inventory-only reauthorization missing: %+v", inventory.Links)
+	}
+	for _, action := range inventory.Links {
+		target, err := url.Parse(action.URL)
+		mustManager(t, err)
+		query := target.Query()
+		switch action.Name {
+		case "Legacy reauth":
+			if query.Get("installation_id") != legacy.String() || query.Get("lifecycle_sequence") != "0" {
+				t.Fatalf("legacy installation link is incorrect: %v", target)
+			}
+		case reinstalled.ProductName:
+			if query.Get("installation_id") != pilot.installation.String() || query.Get("lifecycle_sequence") != strconv.FormatInt(sequence+1, 10) {
+				t.Fatalf("newer inventory revision was ignored: %v", target)
+			}
+		default:
+			t.Fatalf("unexpected reauthorization action: %+v", action)
+		}
+	}
+	_, err = owner.Exec(ctx, "DELETE FROM platform_manager.core_inventory WHERE installation_id=ANY($1::uuid[])",
+		[]uuid.UUID{legacy, pilot.installation})
+	mustManager(t, err)
+	_, err = owner.Exec(ctx, `
+		UPDATE platform_lifecycle.products SET catalog_version=NULL,catalog_policy_version=NULL,links=NULL,availability=NULL
+			WHERE code='legacy-reauth';
+		DELETE FROM platform_lifecycle.product_trial_revisions WHERE product_id IN
+			(SELECT id FROM platform_lifecycle.products WHERE code='legacy-reauth');
+		DELETE FROM platform_lifecycle.products WHERE code='legacy-reauth';`)
+	mustManager(t, err)
 	if reinstalled.CRMWorkflow != "unsupported" || reinstalled.Deal != nil {
 		t.Fatalf("reinstall unexpectedly exposed a deal: %+v", reinstalled)
 	}

@@ -28,6 +28,7 @@ type ManagerOptions struct {
 	zone               *time.Location
 	RequireKnownTariff bool
 	AmoMarket          *AmoMarketConfig
+	CorePublicOrigin   string
 }
 
 func ParseManagerOptions(key, zone string) (*ManagerOptions, error) {

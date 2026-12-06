@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/sk1fy/amocrm-pro/internal/transport/httpmiddleware"
 )
 
@@ -29,14 +30,16 @@ type oauthFlow interface {
 }
 
 type Handler struct {
-	flow    oauthFlow
-	consume func(context.Context, string)
-	logger  *slog.Logger
+	flow                 oauthFlow
+	consume              func(context.Context, string)
+	logger               *slog.Logger
+	startReauthorization func(context.Context, uuid.UUID, int64) (string, error)
 }
 
 func NewHandler(service *Service, logger *slog.Logger) *Handler {
 	return &Handler{
-		flow: service,
+		flow:                 service,
+		startReauthorization: service.StartReauthorization,
 		consume: func(ctx context.Context, state string) {
 			_, _ = service.store.ConsumeState(ctx, strings.TrimSpace(state))
 		},
@@ -51,9 +54,24 @@ func (h *Handler) Start(w http.ResponseWriter, r *http.Request) {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_argument", "cannot start authorization", false)
 		return
 	}
-	authorizeURL, err := h.flow.Start(r.Context(), code, returnURL)
+	var authorizeURL string
+	var err error
+	if r.URL.Query().Has("installation_id") || r.URL.Query().Has("lifecycle_sequence") {
+		start := r.URL.Query()
+		installation, idErr := uuid.Parse(start.Get("installation_id"))
+		sequence, sequenceErr := strconv.ParseInt(start.Get("lifecycle_sequence"), 10, 64)
+		if idErr != nil || installation == uuid.Nil || sequenceErr != nil || sequence < 0 ||
+			len(start) != 2 || len(start["installation_id"]) != 1 || len(start["lifecycle_sequence"]) != 1 ||
+			h.startReauthorization == nil {
+			writeOAuthError(w, http.StatusBadRequest, "invalid_argument", "cannot start authorization", false)
+			return
+		}
+		authorizeURL, err = h.startReauthorization(r.Context(), installation, sequence)
+	} else {
+		authorizeURL, err = h.flow.Start(r.Context(), code, returnURL)
+	}
 	if err != nil {
-		if !errors.Is(err, ErrIntegrationNotFound) {
+		if !errors.Is(err, ErrIntegrationNotFound) && !errors.Is(err, ErrInvalidState) {
 			h.logger.Error("start OAuth", "error", err, "request_id", httpmiddleware.RequestIDFromContext(r.Context()))
 		}
 		writeOAuthError(w, http.StatusBadRequest, "invalid_argument", "cannot start authorization", false)

@@ -26,8 +26,9 @@ type Integration struct {
 type State struct {
 	ID uuid.UUID
 	Integration
-	ReturnURL string
-	ExpiresAt time.Time
+	ReturnURL       string
+	ExpiresAt       time.Time
+	Reauthorization reauthorizationScope
 }
 
 type InstallationResult struct {

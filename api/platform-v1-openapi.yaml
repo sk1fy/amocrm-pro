@@ -2790,6 +2790,16 @@ components:
       type: object
       additionalProperties: false
       properties:
+        market_reauthorization:
+          type: array
+          description: Действующие установки, которым нужна переавторизация.
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, url]
+            properties:
+              name: {type: string, minLength: 1}
+              url: {type: string, format: uri}
         subscription: {$ref: '#/components/schemas/AccountSubscription'}
         feedback_product_ids: {type: array, uniqueItems: true, items: {type: string, format: uuid}}
         previous_subscription: {$ref: '#/components/schemas/AccountSubscription'}
