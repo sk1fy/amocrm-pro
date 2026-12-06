@@ -123,7 +123,10 @@ func TestPlatformAccountsAcrossReplicas(t *testing.T) {
 	}
 	recoverAccountJob(t, ctx, pilot, queue.NewStore(jobs), jobID, false)
 	fresh := nextAccountFixtureCall(t, ctx, gateway)
-	fresh.answer <- accountFixtureAnswer{users: []*platformpb.ObservedCRMUser{{Id: 10, Name: "Current", IsActive: true, IsAdmin: true}}}
+	fresh.answer <- accountFixtureAnswer{users: []*platformpb.ObservedCRMUser{
+		{Id: 10, Name: "Current", IsActive: true, IsAdmin: true},
+		{Id: 11, Name: "Inactive"},
+	}}
 	waitAccountOperation(t, ctx, manager, second.private+path(cmd1), writer, "succeeded")
 	waitAccountOperation(t, ctx, manager, first.private+path(cmd2), other, "succeeded")
 	old.answer <- accountFixtureAnswer{users: []*platformpb.ObservedCRMUser{{Id: 9, Name: "Expired attempt", IsActive: true}}}
@@ -131,6 +134,22 @@ func TestPlatformAccountsAcrossReplicas(t *testing.T) {
 	result := managerRequest(t, manager, http.MethodGet, first.private+usersPath+"?active=true&admin=true", writer, managerTestCommand{}, "", http.StatusOK)
 	if !bytes.Contains(result.body, []byte(`"name":"Current"`)) || bytes.Contains(result.body, []byte("Expired attempt")) {
 		t.Fatalf("expired lease replaced confirmed roster: %s", result.body)
+	}
+	rosterDetail := managerRequest(t, manager, http.MethodGet, first.private+managerPath+"accounts/"+account.String(), reader, managerTestCommand{}, "", http.StatusOK)
+	type rosterSummary struct {
+		State string `json:"state"`
+		Value *struct {
+			Active int `json:"active"`
+			Total  int `json:"total"`
+		} `json:"value"`
+	}
+	var rosterResponse struct {
+		Users rosterSummary `json:"crm_users_summary"`
+	}
+	mustManager(t, json.Unmarshal(rosterDetail.body, &rosterResponse))
+	summary := rosterResponse.Users
+	if summary.State != "fresh" || summary.Value == nil || summary.Value.Active != 1 || summary.Value.Total != 2 {
+		t.Fatalf("unexpected public roster summary in account detail: %+v", summary)
 	}
 	replayAfter := managerRequest(t, manager, http.MethodPost, second.private+refreshPath, writer, cmd1, body, http.StatusAccepted)
 	if !bytes.Equal(replayAfter.body, replay.body) {

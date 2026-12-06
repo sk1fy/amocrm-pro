@@ -110,6 +110,10 @@ func parseAccountFilters(raw string) (accountFilters, string, error) {
 			var id uuid.UUID
 			id, err = managerUUID(value)
 			f.Product = &id
+		case "activation_episode_id":
+			var id uuid.UUID
+			id, err = managerUUID(value)
+			f.ActivationEpisode = &id
 		case "license_before":
 			var when time.Time
 			when, err = time.Parse(time.RFC3339Nano, value)

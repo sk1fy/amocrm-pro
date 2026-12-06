@@ -510,6 +510,7 @@ paths:
       - {name: q, in: query, required: false, schema: {type: string, maxLength: 200}}
       - {name: classification, in: query, required: false, description: Значение unclassified выбирает аккаунты без принадлежности., schema: {type: array, items: {type: string}}}
       - {name: product_id, in: query, required: false, schema: {type: string, format: uuid}}
+      - {name: activation_episode_id, in: query, required: false, description: Видимый эпизод с подтверждённым контактом активации., schema: {type: string, format: uuid}}
       - {name: license_before, in: query, required: false, schema: {type: string, format: date-time}}
       - {name: license_from, in: query, required: false, description: Первый включительный день срока по Москве., schema: {type: string, format: date}}
       - {name: license_to, in: query, required: false, description: Последний включительный день срока по Москве., schema: {type: string, format: date}}
@@ -544,6 +545,7 @@ paths:
       - {name: q, in: query, required: false, schema: {type: string, maxLength: 200}}
       - {name: classification, in: query, required: false, description: Значение unclassified выбирает аккаунты без принадлежности., schema: {type: array, items: {type: string}}}
       - {name: product_id, in: query, required: false, schema: {type: string, format: uuid}}
+      - {name: activation_episode_id, in: query, required: false, description: Видимый эпизод с подтверждённым контактом активации., schema: {type: string, format: uuid}}
       - {name: license_before, in: query, required: false, schema: {type: string, format: date-time}}
       - {name: license_from, in: query, required: false, description: Первый включительный день срока по Москве., schema: {type: string, format: date}}
       - {name: license_to, in: query, required: false, description: Последний включительный день срока по Москве., schema: {type: string, format: date}}
@@ -2257,6 +2259,24 @@ components:
       required:
       - state
       - source
+    ObservationCRMUsersSummary:
+      type: object
+      additionalProperties: false
+      properties:
+        state: {$ref: '#/components/schemas/Freshness'}
+        source: {type: string}
+        value:
+          type: object
+          additionalProperties: false
+          required: [active, total]
+          properties:
+            active: {type: integer, minimum: 0, maximum: 1000}
+            total: {type: integer, minimum: 0, maximum: 1000}
+        observed_at: {type: string, format: date-time}
+        fresh_until: {type: string, format: date-time}
+        evidence_id: {type: string, format: uuid}
+        error_code: {type: string}
+      required: [state, source]
     ObservationDate:
       type: object
       additionalProperties: false
@@ -2385,6 +2405,7 @@ components:
         activation_status: {type: string, enum: [pending, activated, unavailable]}
         review: {$ref: '#/components/schemas/Review'}
         contact: {$ref: '#/components/schemas/InstallationActivationContact'}
+        activation_phone_account_count: {type: integer, minimum: 1, description: Доступные уникальные аккаунты с этим телефоном активации.}
         deal: {$ref: '#/components/schemas/InstallationDeal'}
         crm_workflow: {type: string, enum: [unsupported, pending, succeeded, failed, needs_review]}
         access: {$ref: '#/components/schemas/AccessState'}
@@ -2818,6 +2839,7 @@ components:
         license: {$ref: '#/components/schemas/ObservationLicense'}
         active_users: {$ref: '#/components/schemas/ObservationCount'}
         version: {type: integer, minimum: 1, maximum: 9007199254740991}
+        crm_users_summary: {$ref: '#/components/schemas/ObservationCRMUsersSummary'}
         note: {type: [string, 'null']}
         region: {type: [string, 'null']}
         time_zone: {type: [string, 'null']}
@@ -2886,6 +2908,7 @@ components:
         snapshot_at: {type: string, format: date-time}
         query_hash: {type: string}
         summary: {$ref: '#/components/schemas/AccountListSummary'}
+        activation_phone: {type: string, pattern: '^\+[1-9][0-9]{7,14}$', description: Телефон подтверждённого контакта исходного эпизода., maxLength: 16}
       required:
       - items
       - next_cursor
