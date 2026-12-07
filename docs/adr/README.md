@@ -79,3 +79,4 @@ scope belongs in GitHub Issues.
 - [0065. Наблюдения установок amoМаркета](0065-amo-market-observations.md).
 
 - [0066. Переавторизация из карточки клиента](0066-client-widget-reauthorization.md).
+- [0067. Номера страниц в снимках кабинета менеджеров](0067-manager-snapshot-page-numbers.md).

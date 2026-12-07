@@ -402,6 +402,12 @@ func parseInstallationFilters(raw string, zone *time.Location) (installationFilt
 		switch key {
 		case "cursor":
 			cursor = value
+		case "page":
+			page, err := accountInteger(value, 1, managerSnapshotRows)
+			if err != nil {
+				return filters, "", errManagerInput
+			}
+			filters.Page = page
 		case "limit":
 			n, err := strconv.Atoi(value)
 			if err != nil || n < 1 || n > 100 || strconv.Itoa(n) != value {
@@ -475,6 +481,9 @@ func parseInstallationFilters(raw string, zone *time.Location) (installationFilt
 		}
 	}
 	if filters.From != "" && filters.To != "" && filters.From > filters.To {
+		return filters, "", errManagerInput
+	}
+	if filters.Page != 0 && cursor == "" {
 		return filters, "", errManagerInput
 	}
 	return filters, cursor, nil

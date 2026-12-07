@@ -80,6 +80,7 @@ type installationFilters struct {
 	From, To, Zone                                           string
 	start, before                                            *time.Time
 	Limit                                                    int
+	Page                                                     int `json:"-"`
 	Ascending                                                bool
 	requireKnownTariff                                       bool
 }
@@ -355,11 +356,20 @@ func continueInstallations(ctx context.Context, tx pgx.Tx, actor managerActor, f
 	if filters.Ascending {
 		comparison = ">"
 	}
-	rows, err := tx.Query(ctx, `
+	var rows pgx.Rows
+	if filters.Page > 0 {
+		start := (filters.Page - 1) * filters.Limit
+		rows, err = tx.Query(ctx, `
+			SELECT item FROM platform_manager.snapshot_items
+			WHERE snapshot_id=$1 AND ordinal>$2
+			ORDER BY ordinal LIMIT $3`, after.Snapshot, start, filters.Limit+1)
+	} else {
+		rows, err = tx.Query(ctx, `
 		SELECT item FROM platform_manager.snapshot_items
 		WHERE snapshot_id=$1 AND (installed_at,episode_id)`+comparison+`($2,$3)
 		ORDER BY `+installationOrder(filters.Ascending, "installed_at", "episode_id")+` LIMIT $4`,
-		after.Snapshot, after.At, after.ID, filters.Limit+1)
+			after.Snapshot, after.At, after.ID, filters.Limit+1)
+	}
 	if err != nil {
 		return page, installationSeek{}, err
 	}
@@ -431,10 +441,10 @@ func (s managerStore) saveInstallationSnapshot(ctx context.Context, id uuid.UUID
 		return err
 	}
 	_, err = tx.CopyFrom(ctx, pgx.Identifier{"platform_manager", "snapshot_items"},
-		[]string{"snapshot_id", "installed_at", "episode_id", "item"},
+		[]string{"snapshot_id", "installed_at", "episode_id", "item", "ordinal"},
 		pgx.CopyFromSlice(len(items), func(i int) ([]any, error) {
 			item := items[i]
-			return []any{id, item.InstalledAt, item.ID, installationSnapshotItem{item, page.QueueCounts}}, nil
+			return []any{id, item.InstalledAt, item.ID, installationSnapshotItem{item, page.QueueCounts}, i + 1}, nil
 		}))
 	if err != nil {
 		return err

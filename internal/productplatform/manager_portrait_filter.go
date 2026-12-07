@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -102,29 +101,7 @@ func (m managerHTTP) searchPortraitAccounts(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	f.Portrait = &filter
-	var after accountSeek
-	hash := f.hash()
-	if rawCursor != "" {
-		after, err = m.options.parseAccountCursor(rawCursor, env.Actor, hash)
-		if err != nil {
-			writeManagerStoreError(w, env.RequestID, err)
-			return
-		}
-	}
-	page, next, err := m.store.listAccounts(r.Context(), env.Actor, f, after)
-	if err != nil {
-		if errors.Is(err, errManagerInput) {
-			writeManagerError(w, http.StatusBadRequest, "validation_failed", env.RequestID, 0)
-		} else {
-			writeManagerStoreError(w, env.RequestID, err)
-		}
-		return
-	}
-	if next.Snapshot != uuid.Nil {
-		cursor := m.options.accountCursor(next, env.Actor, hash)
-		page.Next = &cursor
-	}
-	writeLifecycleJSON(w, http.StatusOK, page)
+	m.writeAccounts(w, r, env, f, rawCursor)
 }
 
 func parsePortraitFilterInput(raw []byte) (portraitFilter, error) {

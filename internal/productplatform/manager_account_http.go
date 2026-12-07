@@ -33,7 +33,12 @@ func (m managerHTTP) accounts(w http.ResponseWriter, r *http.Request, env manage
 		writeManagerError(w, http.StatusBadRequest, "validation_failed", env.RequestID, 0)
 		return
 	}
+	m.writeAccounts(w, r, env, f, rawCursor)
+}
+
+func (m managerHTTP) writeAccounts(w http.ResponseWriter, r *http.Request, env managerEnvelope, f accountFilters, rawCursor string) {
 	var after accountSeek
+	var err error
 	queryHash := f.hash()
 	if rawCursor != "" {
 		after, err = m.options.parseAccountCursor(rawCursor, env.Actor, queryHash)
@@ -44,6 +49,10 @@ func (m managerHTTP) accounts(w http.ResponseWriter, r *http.Request, env manage
 	}
 	page, next, err := m.store.listAccounts(r.Context(), env.Actor, f, after)
 	if err != nil {
+		if f.Portrait != nil && errors.Is(err, errManagerInput) {
+			writeManagerError(w, http.StatusBadRequest, "validation_failed", env.RequestID, 0)
+			return
+		}
 		writeManagerStoreError(w, env.RequestID, err)
 		return
 	}
@@ -85,6 +94,8 @@ func parseAccountFilters(raw string) (accountFilters, string, error) {
 			cursor = value
 		case "limit":
 			f.Limit, err = accountInteger(value, 1, 100)
+		case "page":
+			f.Page, err = accountInteger(value, 1, accountSnapshotRows)
 		case "data_group":
 			switch value {
 			case "receiving", "no_data", "blocked", "trial", "expired":
@@ -152,6 +163,9 @@ func parseAccountFilters(raw string) (accountFilters, string, error) {
 		return f, "", errManagerInput
 	}
 	if accountDateRangeReversed(f.LicenseFrom, f.LicenseTo) {
+		return f, "", errManagerInput
+	}
+	if f.Page != 0 && cursor == "" {
 		return f, "", errManagerInput
 	}
 	return f, cursor, nil

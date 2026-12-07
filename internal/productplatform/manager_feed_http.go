@@ -80,6 +80,8 @@ func parseEventFilters(raw string, zone *time.Location, route string) (eventFilt
 			cursor = value
 		case "limit":
 			f.Limit, err = accountInteger(value, 1, 100)
+		case "page":
+			f.Page, err = accountInteger(value, 1, accountSnapshotRows)
 		case "account_id", "product_id":
 			if key == "account_id" && route == "history" {
 				return f, "", errManagerInput
@@ -112,6 +114,9 @@ func parseEventFilters(raw string, zone *time.Location, route string) (eventFilt
 		}
 	}
 	if f.From != "" && f.To != "" && f.From > f.To {
+		return f, "", errManagerInput
+	}
+	if f.Page > 1 && cursor == "" {
 		return f, "", errManagerInput
 	}
 	return f, cursor, nil
