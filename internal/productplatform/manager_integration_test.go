@@ -297,6 +297,14 @@ func TestPlatformManagerAcrossReplicas(t *testing.T) {
 	if descSecond.Next == nil || descSecond.Items[0].ID != continued.Items[0].ID {
 		t.Fatalf("descending keyset failed at equal timestamps: %+v", descSecond)
 	}
+	anchor := "?limit=1&sort=-installed_at&cursor=" + url.QueryEscape(*descending.Next)
+	jumpEnd := managerList(t, manager, second.private, subject, anchor+"&page=3")
+	jumpStart := managerList(t, manager, second.private, subject, anchor+"&page=1")
+	if len(jumpEnd.Items) != 1 || jumpEnd.Next != nil || jumpEnd.Items[0].ID != snapshot.Items[0].ID ||
+		len(jumpStart.Items) != 1 || jumpStart.Items[0].ID != descending.Items[0].ID ||
+		!jumpStart.SnapshotAt.Equal(jumpEnd.SnapshotAt) {
+		t.Fatalf("snapshot jumps did not preserve order: start=%+v end=%+v", jumpStart, jumpEnd)
+	}
 
 	receipt := managerRequest(t, manager, http.MethodGet, second.private+original.receiptPath(),
 		subject, managerTestCommand{}, "", http.StatusOK)

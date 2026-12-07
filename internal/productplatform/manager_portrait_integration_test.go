@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -193,6 +194,15 @@ func TestPlatformPortraitAcrossReplicas(t *testing.T) {
 	if continued.Summary.Total != 2 || continued.Next != nil || !continued.SnapshotAt.Equal(filtered.SnapshotAt) ||
 		len(continued.Items) != 1 || bytes.Equal(continued.Items[0], filtered.Items[0]) {
 		t.Fatalf("portrait changes displaced the frozen second page: %+v", continued)
+	}
+	for number, expected := range map[int]accountPage{1: filtered, 2: continued} {
+		path := second.private + searchPath + "&cursor=" + url.QueryEscape(*filtered.Next) + "&page=" + strconv.Itoa(number)
+		result := managerJSON[accountPage](t, managerRequest(t, manager, http.MethodPost, path, writer,
+			newManagerTestCommand(uuid.Nil, 0), query, http.StatusOK).body)
+		if len(result.Items) != 1 || !bytes.Equal(result.Items[0], expected.Items[0]) ||
+			!result.SnapshotAt.Equal(expected.SnapshotAt) || (result.Next == nil) != (expected.Next == nil) {
+			t.Fatalf("page %d did not use the frozen portrait snapshot: %+v", number, result)
+		}
 	}
 	fresh := managerJSON[accountPage](t, search(second.private, "", query, http.StatusOK).body)
 	if fresh.Summary.Total != 1 || fresh.Next != nil {

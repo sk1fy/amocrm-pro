@@ -20,6 +20,7 @@ type eventFilters struct {
 	Kinds            []string
 	From, To, Zone   string
 	Limit            int
+	Page             int `json:"-"`
 	start, before    *time.Time
 }
 
@@ -57,6 +58,7 @@ type eventPage struct {
 	Next       *string         `json:"next_cursor"`
 	SnapshotAt time.Time       `json:"snapshot_at"`
 	QueryHash  string          `json:"query_hash"`
+	Total      *int            `json:"total,omitempty"`
 }
 
 var eventSummaries = map[string]string{
@@ -188,6 +190,10 @@ func (s managerStore) eventSnapshot(ctx context.Context, actor managerActor, f e
 	if len(records) > accountSnapshotRows {
 		return page, accountSeek{}, errManagerQueryTooBroad
 	}
+	if f.Page > 0 {
+		total := len(records)
+		page.Total = &total
+	}
 	ids := make(map[uuid.UUID]bool, len(records))
 	for _, e := range records {
 		if ids[e.ID] {
@@ -249,6 +255,10 @@ func continueEvents(ctx context.Context, tx pgx.Tx, actor managerActor, f eventF
  ON (e.source,e.id)=(item.source,item.event_id) WHERE item.snapshot_id=$1 AND `+eventVisible, after.Snapshot).Scan(&visible)
 	if err != nil {
 		return page, accountSeek{}, err
+	}
+	if f.Page > 0 {
+		page.Total = &total
+		after.Ordinal = (f.Page - 1) * f.Limit
 	}
 	if visible != total || after.Ordinal >= total {
 		return page, accountSeek{}, errManagerCursor

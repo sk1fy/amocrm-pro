@@ -347,6 +347,10 @@ paths:
       parameters:
       - {$ref: '#/components/parameters/Actor'}
       - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 100, default: 25}}
+      - name: page
+        in: query
+        description: Номер страницы текущего снимка. Требует cursor от этого снимка.
+        schema: {type: integer, minimum: 1, maximum: 10000}
       - {name: cursor, in: query, required: false, schema: {type: string}}
       - {name: q, in: query, required: false, schema: {type: string, maxLength: 200}}
       - {name: review, in: query, required: false, schema: {type: string, enum: [reviewed, unreviewed]}}
@@ -506,6 +510,10 @@ paths:
       parameters:
       - {$ref: '#/components/parameters/Actor'}
       - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 100, default: 25}}
+      - name: page
+        in: query
+        description: Номер страницы текущего снимка. Требует cursor от этого снимка.
+        schema: {type: integer, minimum: 1, maximum: 40000}
       - {name: cursor, in: query, required: false, schema: {type: string}}
       - {name: q, in: query, required: false, schema: {type: string, maxLength: 200}}
       - {name: classification, in: query, required: false, description: Значение unclassified выбирает аккаунты без принадлежности., schema: {type: array, items: {type: string}}}
@@ -541,6 +549,10 @@ paths:
       parameters:
       - {$ref: '#/components/parameters/Actor'}
       - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 100, default: 25}}
+      - name: page
+        in: query
+        description: Номер страницы текущего снимка. Требует cursor от этого снимка.
+        schema: {type: integer, minimum: 1, maximum: 40000}
       - {name: cursor, in: query, required: false, schema: {type: string}}
       - {name: q, in: query, required: false, schema: {type: string, maxLength: 200}}
       - {name: classification, in: query, required: false, description: Значение unclassified выбирает аккаунты без принадлежности., schema: {type: array, items: {type: string}}}
@@ -1405,6 +1417,10 @@ paths:
       parameters:
       - {$ref: '#/components/parameters/Actor'}
       - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 100, default: 25}}
+      - name: page
+        in: query
+        description: Номер страницы. Для второй и следующих страниц требуется cursor снимка.
+        schema: {type: integer, minimum: 1, maximum: 40000}
       - {name: cursor, in: query, required: false, schema: {type: string}}
       - {name: kind, in: query, required: false, schema: {type: array, items: {type: string, enum: [installed, reinstalled, reauthorized, uninstalled,
               activated, installation_reviewed, installation_unreviewed, account_profile_updated, portrait_updated, access_renewed, subscription_granted, subscription_renewed, subscription_seats, subscription_revoked]}}}
@@ -1434,6 +1450,10 @@ paths:
       - {$ref: '#/components/parameters/Actor'}
       - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
       - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 100, default: 25}}
+      - name: page
+        in: query
+        description: Номер страницы. Для второй и следующих страниц требуется cursor снимка.
+        schema: {type: integer, minimum: 1, maximum: 40000}
       - {name: cursor, in: query, required: false, schema: {type: string}}
       - {name: kind, in: query, required: false, schema: {type: array, items: {type: string, enum: [installed, reinstalled, reauthorized, uninstalled,
               activated, installation_reviewed, installation_unreviewed, account_profile_updated, portrait_updated, access_renewed, subscription_granted, subscription_renewed, subscription_seats, subscription_revoked]}}}
@@ -3021,6 +3041,7 @@ components:
       additionalProperties: false
       properties:
         items: {type: array, items: {$ref: '#/components/schemas/Event'}}
+        total: {type: integer, minimum: 0, maximum: 40000}
         next_cursor: {type: [string, 'null']}
         snapshot_at: {type: string, format: date-time}
         query_hash: {type: string}

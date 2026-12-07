@@ -253,6 +253,14 @@ func TestPlatformFeedAcrossReplicas(t *testing.T) {
 	if len(ids) != 9 || slices.Contains(ids, held.ID) || slices.Contains(ids, predecessor.ID) {
 		t.Fatal("late facts altered frozen membership")
 	}
+	numbered := "feed?limit=1&cursor=" + url.QueryEscape(*frozen.Next)
+	last := get(second.private, numbered+"&page=9", all)
+	start := get(second.private, numbered+"&page=1", all)
+	if last.Total == nil || *last.Total != len(ids) || last.Next != nil || len(last.Items) != 1 ||
+		last.Items[0].ID != ids[len(ids)-1] || len(start.Items) != 1 || start.Items[0].ID != ids[0] ||
+		!last.SnapshotAt.Equal(start.SnapshotAt) || !start.SnapshotAt.Equal(frozen.SnapshotAt) {
+		t.Fatalf("numbered event pages did not preserve the snapshot: start=%+v end=%+v", start, last)
+	}
 	fresh := get(second.private, "feed", all)
 	if len(fresh.Items) != 11 {
 		t.Fatal("late historical facts missing in new search")

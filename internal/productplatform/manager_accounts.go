@@ -29,6 +29,7 @@ type accountFilters struct {
 	UsersMin          *int
 	UsersMax          *int
 	Limit             int
+	Page              int             `json:"-"`
 	Portrait          *portraitFilter `json:"-"`
 	DataGroup         string          `json:",omitempty"`
 	Tariff            string          `json:",omitempty"`
@@ -370,6 +371,12 @@ func continueAccounts(ctx context.Context, tx pgx.Tx, actor managerActor, f acco
 		return page, accountSeek{}, err
 	}
 	page.SnapshotAt = page.SnapshotAt.UTC()
+	if f.Page != 0 {
+		after.Ordinal = (f.Page - 1) * f.Limit
+		if after.Ordinal >= page.Summary.Total {
+			return page, accountSeek{}, errManagerCursor
+		}
+	}
 	page.Items, err = readAccountSnapshotItems(ctx, tx, after, f.Limit)
 	if err != nil {
 		return page, accountSeek{}, err
