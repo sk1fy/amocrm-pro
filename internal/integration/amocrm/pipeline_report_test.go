@@ -5,12 +5,39 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/sk1fy/amocrm-pro/internal/serviceapi"
 )
+
+func TestPipelineCatalogOmitsArchivedPipelines(t *testing.T) {
+	client := observationTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v4/leads/pipelines" {
+			t.Errorf("unexpected request: %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if r.URL.Query().Get("page") == "1" {
+			archived := make([]string, 50)
+			for i := range archived {
+				archived[i] = fmt.Sprintf(`{"id":%d,"name":"Архив","is_archive":true,"_embedded":{"statuses":[]}}`, 100+i)
+			}
+			fmt.Fprintf(w, `{"_links":{"next":{"href":"?page=2"}},"_embedded":{"pipelines":[%s]}}`, strings.Join(archived, ","))
+			return
+		}
+		fmt.Fprint(w, `{"_embedded":{"pipelines":[{"id":18,"name":"Продажи","is_archive":false,"_embedded":{"statuses":[{"id":142,"name":"Успех"}]}}]}}`)
+	})
+	catalog, err := client.ObservePipelineCatalog(t.Context(), uuid.New(), 42)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(catalog.Pipelines) != 1 || catalog.Pipelines[0].ID != "18" || len(catalog.Pipelines[0].Stages) != 1 {
+		t.Fatalf("unexpected active pipelines: %+v", catalog.Pipelines)
+	}
+}
 
 func TestPipelineReportSeparatesCreatedAndClosed(t *testing.T) {
 	location, err := time.LoadLocation("Europe/Moscow")
