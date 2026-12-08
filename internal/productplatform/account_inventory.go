@@ -24,7 +24,9 @@ func (o *AccountObserver) readInventory(ctx context.Context, account uuid.UUID) 
 	if o.directory == nil {
 		return nil, queue.Outcome{FailureCode: accountSourceUnavailable, Retry: true}
 	}
-	if err := o.pool.QueryRow(ctx, `SELECT amo_account_id FROM platform_manager.visible_accounts WHERE account_id=$1`, account).Scan(&amo); err != nil {
+	if err := o.pool.QueryRow(ctx, `SELECT amo_account_id FROM platform_manager.visible_accounts a
+		WHERE a.account_id=$1 AND NOT EXISTS(SELECT FROM platform_manager.account_refresh_exclusions x
+			WHERE x.account_id=a.account_id AND x.technical)`, account).Scan(&amo); err != nil {
 		return nil, queue.Outcome{FailureCode: accountSourceUnavailable, Retry: !errors.Is(err, pgx.ErrNoRows)}
 	}
 	var items []inventoryEntry
@@ -63,6 +65,15 @@ func (o *AccountObserver) readInventory(ctx context.Context, account uuid.UUID) 
 }
 
 func publishInventory(ctx context.Context, tx pgx.Tx, account uuid.UUID, items []inventoryEntry) (queue.Outcome, error) {
+	var technical bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM platform_manager.account_refresh_exclusions
+		WHERE account_id=$1 AND technical)`, account).Scan(&technical)
+	if err != nil {
+		return queue.Outcome{}, err
+	}
+	if technical {
+		return queue.Outcome{FailureCode: "account_blocked"}, nil
+	}
 	// Resolve every catalog code before replacing the prior complete observation.
 	products := make(map[string]uuid.UUID)
 	for _, item := range items {
@@ -99,7 +110,7 @@ func publishInventory(ctx context.Context, tx pgx.Tx, account uuid.UUID, items [
 		return queue.Outcome{}, err
 	}
 	var missing bool
-	err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM platform_manager.observed_core_installations o WHERE o.account_id=$1 AND NOT EXISTS(
+	err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM platform_manager.observed_core_installations o WHERE o.account_id=$1 AND NOT EXISTS(
     SELECT FROM platform_manager.core_inventory i WHERE i.installation_id=o.installation_id))`, account).Scan(&missing)
 	if err != nil {
 		return queue.Outcome{}, err

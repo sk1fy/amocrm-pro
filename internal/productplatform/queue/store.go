@@ -103,11 +103,13 @@ func (s Store) finish(ctx context.Context, lease Lease, completion Completion) (
 		return "", err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	// Completion changes no key columns. A linked refresh command may
+	// reference this job while it holds the account slot.
 	var id uuid.UUID
 	err = tx.QueryRow(ctx, `
 		SELECT id FROM platform_jobs.jobs
 		WHERE id=$1 AND attempt=$2 AND status='running' AND lease_until>clock_timestamp()
-		FOR UPDATE`, lease.ID, lease.Attempt).Scan(&id)
+		FOR NO KEY UPDATE`, lease.ID, lease.Attempt).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", ErrLeaseLost
 	}

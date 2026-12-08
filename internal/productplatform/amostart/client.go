@@ -33,14 +33,23 @@ var (
 )
 
 type Config struct {
-	Username, Password                    string
-	Contract, PartnerID, UserID, Discount string
+	Username, Password                        string
+	Contract, PartnerID, UserID, Discount     string
+	TechnicalTariffNames, OrdinaryTariffNames string
 }
 
+type TariffKind string
+
+const (
+	TechnicalTariff TariffKind = "technical"
+	OrdinaryTariff  TariffKind = "ordinary"
+)
+
 type License struct {
-	Until  time.Time
-	Tariff string
-	PaidAt *time.Time
+	Until      time.Time
+	Tariff     string
+	PaidAt     *time.Time
+	TariffKind TariffKind
 }
 
 type Client struct {
@@ -51,6 +60,7 @@ type Client struct {
 	limit        *rate.Limiter
 	sessionUntil time.Time
 	zone         *time.Location
+	tariffs      map[string]TariffKind
 }
 
 func New(cfg Config) (*Client, error) {
@@ -77,12 +87,28 @@ func newClient(cfg Config, base string) (*Client, error) {
 	if err != nil || discount < 0 || discount > 100 {
 		return nil, errors.New("amoSTART discount must be between 0 and 100")
 	}
+	tariffs := make(map[string]TariffKind)
+	for _, group := range []struct {
+		names string
+		kind  TariffKind
+	}{{cfg.TechnicalTariffNames, TechnicalTariff}, {cfg.OrdinaryTariffNames, OrdinaryTariff}} {
+		for _, name := range strings.Split(group.names, ",") {
+			key := tariffNameKey(name)
+			if key == "" {
+				continue
+			}
+			if previous, ok := tariffs[key]; ok && previous != group.kind {
+				return nil, errors.New("amoSTART tariff name appears in both technical and ordinary lists")
+			}
+			tariffs[key] = group.kind
+		}
+	}
 	zone, err := time.LoadLocation("Europe/Moscow")
 	if err != nil {
 		return nil, err
 	}
 	return &Client{
-		config: cfg, origin: base, zone: zone, slot: make(chan struct{}, 1),
+		config: cfg, origin: base, zone: zone, tariffs: tariffs, slot: make(chan struct{}, 1),
 		limit: rate.NewLimiter(rate.Every(30*time.Second), 1),
 		http: http.Client{
 			Timeout: 7 * time.Second,
@@ -120,7 +146,7 @@ func (c *Client) Lookup(ctx context.Context, accountID int64) (License, error) {
 	}
 	page, err := c.request(ctx, http.MethodPost, cabinet+"shop/addbillpartners", "application/x-www-form-urlencoded", form.Encode())
 	if err == nil {
-		license, parseErr := parseLicense(page, c.zone)
+		license, parseErr := c.parseLicense(page)
 		if parseErr == nil {
 			return license, nil
 		}
@@ -241,17 +267,13 @@ func fieldInput(field *html.Node) string {
 	return ""
 }
 
-func parseLicense(page []byte, zone *time.Location) (License, error) {
+func tariffNameKey(name string) string {
+	return strings.ToLower(strings.Join(strings.Fields(name), " "))
+}
+
+func (c *Client) parseLicense(page []byte) (License, error) {
 	doc, err := html.Parse(bytes.NewReader(page))
 	if err != nil {
-		return License{}, ErrNoLicense
-	}
-	period := strings.Join(strings.Fields(labeledInput(doc, "payment_period_end")), " ")
-	_, end, found := strings.Cut(" "+period, " до ")
-	if !found {
-		if period == "" && inputValue(page, "name", "csrf_token") != "" {
-			return License{}, ErrAuthorization
-		}
 		return License{}, ErrNoLicense
 	}
 	var tariff string
@@ -261,14 +283,26 @@ func parseLicense(page []byte, zone *time.Location) (License, error) {
 			break
 		}
 	}
+	period := strings.Join(strings.Fields(labeledInput(doc, "payment_period_end")), " ")
 	if tariff == "" {
+		if period == "" && inputValue(page, "name", "csrf_token") != "" {
+			return License{}, ErrAuthorization
+		}
 		return License{}, ErrNoLicense
 	}
-	for _, layout := range []string{"02.01.2006 15:04:05", "02.01.2006 15:04", "02.01.2006"} {
-		until, err := time.ParseInLocation(layout, end, zone)
-		if err == nil && until.Year() >= 2000 {
-			return License{Until: until, Tariff: tariff}, nil
+	license := License{Tariff: tariff, TariffKind: c.tariffs[tariffNameKey(tariff)]}
+	_, end, found := strings.Cut(" "+period, " до ")
+	if found {
+		for _, layout := range []string{"02.01.2006 15:04:05", "02.01.2006 15:04", "02.01.2006"} {
+			until, err := time.ParseInLocation(layout, end, c.zone)
+			if err == nil && until.Year() >= 2000 {
+				license.Until = until
+				return license, nil
+			}
 		}
+	}
+	if license.TariffKind != "" {
+		return license, nil
 	}
 	return License{}, ErrNoLicense
 }

@@ -138,14 +138,14 @@ func TestPlatformDailyChecks(t *testing.T) {
 		}
 	}
 	f.blocked.Store(true)
-	_, _, failure := observer.readAccountComponent(ctx, accountRefreshPayload{Account: account, Component: refreshUsers})
+	_, _, failure := observer.readAccountComponent(ctx, accountRefreshPayload{Account: account, Component: refreshUsers}, false)
 	if !failure.Retry || failure.FailureCode != "source_unavailable" {
 		t.Fatalf("temporary failure: %+v", failure)
 	}
 	_, err = owner.Exec(ctx, `INSERT INTO platform_manager.account_profiles(account_id,classification) VALUES ($1,'Запрет работы')`, account)
 	mustManager(t, err)
 	before := f.calls.Load()
-	_, _, failure = observer.readAccountComponent(ctx, accountRefreshPayload{Account: account, Component: refreshUsers})
+	_, _, failure = observer.readAccountComponent(ctx, accountRefreshPayload{Account: account, Component: refreshUsers}, false)
 	if failure.FailureCode != "account_blocked" || before != f.calls.Load() {
 		t.Fatalf("blocked account reached CRM: %+v", failure)
 	}

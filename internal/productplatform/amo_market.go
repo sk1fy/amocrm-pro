@@ -251,7 +251,7 @@ func amoMarketSource(ctx context.Context, db accountScopeReader, account uuid.UU
 		WHERE account_id=$1 AND NOT observation_only
 		AND (NOT $2 OR EXISTS(SELECT FROM platform_manager.account_identities ai
 		    WHERE ai.account_id=m.account_id AND ai.current_domain LIKE '%.amocrm.ru'))
-		AND NOT EXISTS(SELECT FROM platform_manager.account_profiles p WHERE p.account_id=m.account_id AND p.classification='Запрет работы')
+		AND NOT EXISTS(SELECT FROM platform_manager.account_refresh_exclusions x WHERE x.account_id=m.account_id AND (x.manual_block OR x.technical))
 		ORDER BY installation_id LIMIT 1`, account, russianOnly).
 		Scan(&scope.AmoAccount, &scope.Installation, &scope.Integration, &scope.Generation, &scope.AuthorizationSequence)
 	return scope, err
@@ -348,11 +348,16 @@ type marketSnapshot struct {
 }
 
 func publishAmoMarket(ctx context.Context, tx pgx.Tx, account uuid.UUID, scope sourceScope, obs accountObservation) (queue.Outcome, error) {
-	classification, err := lockAccountClassification(ctx, tx, account)
+	if _, err := lockAccountClassification(ctx, tx, account); err != nil {
+		return queue.Outcome{}, err
+	}
+	var blocked bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM platform_manager.account_refresh_exclusions
+		WHERE account_id=$1 AND (manual_block OR technical))`, account).Scan(&blocked)
 	if err != nil {
 		return queue.Outcome{}, err
 	}
-	if classification == "Запрет работы" {
+	if blocked {
 		return queue.Outcome{FailureCode: "account_blocked"}, nil
 	}
 	registry := obs.AmoMarket.registry
