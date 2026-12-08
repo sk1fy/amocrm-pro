@@ -15,7 +15,7 @@ func TestCallReportReadsFixedCalendarMonths(t *testing.T) {
 		through string
 		body    string
 	}{
-		"01.08.2026": {"31.08.2026", `{"response":{"reports":{"total":{"total":{"calls_count":101,"calls_time":6089}}}}}`},
+		"01.08.2026": {"31.08.2026", `{"response":{"reports":{"total":{"total":{"calls_count":101,"calls_time":6089}}},"items":[{"id":5}]}}`},
 		"01.09.2026": {"30.09.2026", `{"reports":{"total":{"total":{"calls_count":0,"calls_time":0}}}}`},
 		"01.10.2026": {"31.10.2026", `{"reports":{"total":{"total":{"calls_count":"104","calls_time":"6269"}}}}`},
 	}
@@ -30,10 +30,10 @@ func TestCallReportReadsFixedCalendarMonths(t *testing.T) {
 		}
 		from := r.URL.Query().Get("filter_date_from")
 		step, ok := steps[from]
-		if r.URL.Path != "/ajax/stats/calls/" || r.Method != http.MethodGet || !ok ||
+		if r.URL.Path != "/ajax/stats/calls/" || r.Method != http.MethodPost || !ok ||
 			r.URL.Query().Get("filter_date_to") != step.through ||
 			r.Header.Get("Authorization") != "Bearer old" || r.Header.Get("X-Requested-With") != "XMLHttpRequest" ||
-			r.Header.Get("Referer") == "" || r.ContentLength != 0 {
+			r.Header.Get("Referer") == "" || r.Header.Get("Content-Type") != "application/x-www-form-urlencoded" || r.ContentLength != 0 {
 			t.Errorf("invalid analytics request: %s %s", r.Method, r.URL.RequestURI())
 			w.WriteHeader(http.StatusBadRequest)
 			return
@@ -69,16 +69,12 @@ func TestCallAnalyticsRejectsUnknownMonthlyTotals(t *testing.T) {
 	}
 }
 
-func TestCallAnalyticsRecognizesEmptyReportPage(t *testing.T) {
-	raw := []byte(`{"response":{"reports":[],"items":[],"filter":{"date":{"from_name":"filter_date_from","to_name":"filter_date_to"}}}}`)
-	count, seconds, err := decodeCallAnalyticsTotal(raw)
-	if err != nil || count != 0 || seconds != 0 {
-		t.Fatalf("confirmed empty report: %d %d %v", count, seconds, err)
-	}
+func TestCallAnalyticsRejectsShellAndNotesResponses(t *testing.T) {
 	for _, raw := range []string{
-		`{"response":{"items":[],"filter":{"date":{"from_name":"filter_date_from","to_name":"filter_date_to"}}}}`,
-		`{"response":{"reports":[],"items":[{}],"filter":{"date":{"from_name":"filter_date_from","to_name":"filter_date_to"}}}}`,
-		`{"response":{"reports":[],"items":[]}}`,
+		`{"response":{"reports":[],"items":[],"filter":{"date":{"from_name":"filter_date_from","to_name":"filter_date_to"}}}}`,
+		`{"response":{"items":[{"id":1}],"notes_length":20}}`,
+		`{"response":{"reports":{}}}`,
+		`{"reports":{"total":{"total":{"calls_count":0,"calls_time":0}}},"response":{"reports":[]}}`,
 	} {
 		if _, _, err := decodeCallAnalyticsTotal([]byte(raw)); !errors.Is(err, ErrIncompleteResponse) {
 			t.Errorf("incomplete report %s: %v", raw, err)
