@@ -1,7 +1,6 @@
 package amocrm
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -20,13 +19,6 @@ type callAnalyticsTotal struct {
 
 type callAnalyticsPayload struct {
 	Reports json.RawMessage `json:"reports"`
-	Items   json.RawMessage `json:"items"`
-	Filter  struct {
-		Date struct {
-			From string `json:"from_name"`
-			To   string `json:"to_name"`
-		} `json:"date"`
-	} `json:"filter"`
 }
 
 type callAnalyticsReports struct {
@@ -84,12 +76,13 @@ func (c *Client) callAnalyticsMonth(ctx context.Context, installation uuid.UUID,
 		"filter_date_from": {from.Format("02.01.2006")},
 		"filter_date_to":   {until.AddDate(0, 0, -1).Format("02.01.2006")},
 	}.Encode()
-	// GET returns the analytics page with reports. The old get_notes POST
-	// returns only the notes pane and omits the aggregate report.
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
+	// A bodyless POST loads the report aggregates. GET can return an empty
+	// report shell, and action=get_notes only loads the recent-calls list.
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint.String(), nil)
 	if err != nil {
 		return 0, 0, err
 	}
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	request.Header.Set("X-Requested-With", "XMLHttpRequest")
 	request.Header.Set("Referer", base.String())
 	if err := c.waitBudget(ctx, access); err != nil {
@@ -122,11 +115,6 @@ func decodeCallAnalyticsTotal(data []byte) (int64, int64, error) {
 			return 0, 0, ErrIncompleteResponse
 		}
 		payload = *response.Response
-	}
-	if bytes.Equal(bytes.TrimSpace(payload.Reports), []byte("[]")) &&
-		bytes.Equal(bytes.TrimSpace(payload.Items), []byte("[]")) &&
-		payload.Filter.Date.From == "filter_date_from" && payload.Filter.Date.To == "filter_date_to" {
-		return 0, 0, nil
 	}
 	var reports callAnalyticsReports
 	if json.Unmarshal(payload.Reports, &reports) != nil || reports.Total.Total == nil {
