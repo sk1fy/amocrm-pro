@@ -30,10 +30,10 @@ func TestCallReportReadsFixedCalendarMonths(t *testing.T) {
 		}
 		from := r.URL.Query().Get("filter_date_from")
 		step, ok := steps[from]
-		if r.URL.Path != "/ajax/stats/calls/" || r.Method != http.MethodPost || !ok ||
+		if r.URL.Path != "/ajax/stats/calls/" || r.Method != http.MethodGet || !ok ||
 			r.URL.Query().Get("filter_date_to") != step.through ||
 			r.Header.Get("Authorization") != "Bearer old" || r.Header.Get("X-Requested-With") != "XMLHttpRequest" ||
-			r.FormValue("action") != "get_notes" {
+			r.Header.Get("Referer") == "" || r.ContentLength != 0 {
 			t.Errorf("invalid analytics request: %s %s", r.Method, r.URL.RequestURI())
 			w.WriteHeader(http.StatusBadRequest)
 			return
@@ -65,6 +65,23 @@ func TestCallAnalyticsRejectsUnknownMonthlyTotals(t *testing.T) {
 		_, _, err := decodeCallAnalyticsTotal([]byte(`{"reports":{"total":{"total":` + raw + `}}}`))
 		if !errors.Is(err, ErrIncompleteResponse) {
 			t.Errorf("unknown monthly aggregate accepted: %q, %v", raw, err)
+		}
+	}
+}
+
+func TestCallAnalyticsRecognizesEmptyReportPage(t *testing.T) {
+	raw := []byte(`{"response":{"reports":[],"items":[],"filter":{"date":{"from_name":"filter_date_from","to_name":"filter_date_to"}}}}`)
+	count, seconds, err := decodeCallAnalyticsTotal(raw)
+	if err != nil || count != 0 || seconds != 0 {
+		t.Fatalf("confirmed empty report: %d %d %v", count, seconds, err)
+	}
+	for _, raw := range []string{
+		`{"response":{"items":[],"filter":{"date":{"from_name":"filter_date_from","to_name":"filter_date_to"}}}}`,
+		`{"response":{"reports":[],"items":[{}],"filter":{"date":{"from_name":"filter_date_from","to_name":"filter_date_to"}}}}`,
+		`{"response":{"reports":[],"items":[]}}`,
+	} {
+		if _, _, err := decodeCallAnalyticsTotal([]byte(raw)); !errors.Is(err, ErrIncompleteResponse) {
+			t.Errorf("incomplete report %s: %v", raw, err)
 		}
 	}
 }

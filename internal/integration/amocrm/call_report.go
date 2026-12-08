@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"mime/multipart"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -17,6 +16,17 @@ import (
 type callAnalyticsTotal struct {
 	Count json.Number `json:"calls_count"`
 	Time  json.Number `json:"calls_time"`
+}
+
+type callAnalyticsPayload struct {
+	Reports json.RawMessage `json:"reports"`
+	Items   json.RawMessage `json:"items"`
+	Filter  struct {
+		Date struct {
+			From string `json:"from_name"`
+			To   string `json:"to_name"`
+		} `json:"date"`
+	} `json:"filter"`
 }
 
 type callAnalyticsReports struct {
@@ -74,20 +84,14 @@ func (c *Client) callAnalyticsMonth(ctx context.Context, installation uuid.UUID,
 		"filter_date_from": {from.Format("02.01.2006")},
 		"filter_date_to":   {until.AddDate(0, 0, -1).Format("02.01.2006")},
 	}.Encode()
-	var body bytes.Buffer
-	form := multipart.NewWriter(&body)
-	if err := form.WriteField("action", "get_notes"); err != nil {
-		return 0, 0, err
-	}
-	if err := form.Close(); err != nil {
-		return 0, 0, err
-	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint.String(), &body)
+	// GET returns the analytics page with reports. The old get_notes POST
+	// returns only the notes pane and omits the aggregate report.
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
 	if err != nil {
 		return 0, 0, err
 	}
-	request.Header.Set("Content-Type", form.FormDataContentType())
 	request.Header.Set("X-Requested-With", "XMLHttpRequest")
+	request.Header.Set("Referer", base.String())
 	if err := c.waitBudget(ctx, access); err != nil {
 		return 0, 0, err
 	}
@@ -106,22 +110,26 @@ func (c *Client) callAnalyticsMonth(ctx context.Context, installation uuid.UUID,
 
 func decodeCallAnalyticsTotal(data []byte) (int64, int64, error) {
 	var response struct {
-		Reports  *callAnalyticsReports `json:"reports"`
-		Response *struct {
-			Reports *callAnalyticsReports `json:"reports"`
-		} `json:"response"`
+		callAnalyticsPayload
+		Response *callAnalyticsPayload `json:"response"`
 	}
 	if err := json.Unmarshal(data, &response); err != nil {
 		return 0, 0, ErrIncompleteResponse
 	}
-	reports := response.Reports
-	if response.Response != nil && response.Response.Reports != nil {
-		if reports != nil {
+	payload := response.callAnalyticsPayload
+	if response.Response != nil {
+		if len(payload.Reports) != 0 {
 			return 0, 0, ErrIncompleteResponse
 		}
-		reports = response.Response.Reports
+		payload = *response.Response
 	}
-	if reports == nil || reports.Total.Total == nil {
+	if bytes.Equal(bytes.TrimSpace(payload.Reports), []byte("[]")) &&
+		bytes.Equal(bytes.TrimSpace(payload.Items), []byte("[]")) &&
+		payload.Filter.Date.From == "filter_date_from" && payload.Filter.Date.To == "filter_date_to" {
+		return 0, 0, nil
+	}
+	var reports callAnalyticsReports
+	if json.Unmarshal(payload.Reports, &reports) != nil || reports.Total.Total == nil {
 		return 0, 0, ErrIncompleteResponse
 	}
 	count, cErr := strconv.ParseInt(reports.Total.Total.Count.String(), 10, 64)
