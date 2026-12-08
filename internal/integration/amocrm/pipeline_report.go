@@ -48,13 +48,13 @@ func (c *Client) ObservePipelineCatalog(ctx context.Context, installation uuid.U
 	if err != nil {
 		return serviceapi.ObservedPipelineCatalog{}, err
 	}
-	if len(pipelines) > 50 {
-		return serviceapi.ObservedPipelineCatalog{}, ErrIncompleteResponse
-	}
 	sort.SliceStable(pipelines, func(i, j int) bool { return pipelines[i].Sort < pipelines[j].Sort })
-	catalog := serviceapi.ObservedPipelineCatalog{Pipelines: make([]serviceapi.PipelineCatalogRow, 0, len(pipelines))}
+	catalog := serviceapi.ObservedPipelineCatalog{Pipelines: make([]serviceapi.PipelineCatalogRow, 0, min(len(pipelines), 50))}
 	for _, pipeline := range pipelines {
-		if len(pipeline.Statuses) > 100 {
+		if pipeline.Archived {
+			continue
+		}
+		if len(catalog.Pipelines) == 50 || len(pipeline.Statuses) > 100 {
 			return serviceapi.ObservedPipelineCatalog{}, ErrIncompleteResponse
 		}
 		sort.SliceStable(pipeline.Statuses, func(i, j int) bool { return pipeline.Statuses[i].Sort < pipeline.Statuses[j].Sort })

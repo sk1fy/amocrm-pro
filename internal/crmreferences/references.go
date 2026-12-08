@@ -57,6 +57,7 @@ type Pipeline struct {
 	Name     string       `json:"name"`
 	Sort     int          `json:"sort"`
 	Statuses []LeadStatus `json:"statuses"`
+	Archived bool         `json:"-"` // Live amoCRM flag used by the audit catalog.
 }
 type Customers struct {
 	Availability string    `json:"availability"`

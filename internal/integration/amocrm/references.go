@@ -126,6 +126,7 @@ func (c *Client) CRMReferencePipelines(ctx context.Context, installation uuid.UU
 					ID        int64  `json:"id"`
 					Name      string `json:"name"`
 					Sort      int    `json:"sort"`
+					Archived  bool   `json:"is_archive"`
 					AccountID *int64 `json:"account_id"`
 					Embedded  struct {
 						Statuses []referenceStatus `json:"statuses"`
@@ -172,7 +173,7 @@ func (c *Client) CRMReferencePipelines(ctx context.Context, installation uuid.UU
 				}
 				statuses = append(statuses, crmreferences.LeadStatus{Status: s.dto(), Kind: kind})
 			}
-			row := crmreferences.Pipeline{ID: strconv.FormatInt(p.ID, 10), Name: p.Name, Sort: p.Sort, Statuses: statuses}
+			row := crmreferences.Pipeline{ID: strconv.FormatInt(p.ID, 10), Name: p.Name, Sort: p.Sort, Statuses: statuses, Archived: p.Archived}
 			encoded, _ := json.Marshal(row)
 			size += len(encoded)
 			if size > crmreferences.MaxBytes {
