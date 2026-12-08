@@ -418,6 +418,10 @@ func readAccountDetailWithReauthorization(ctx context.Context, db accountScopeRe
             'note',p.note,'region',NULL,'time_zone',i.time_zone,
             'crm_users_summary',`+rosterSummaryObservation+`,
             'amostart',jsonb_strip_nulls(jsonb_build_object(`+amoStartObservationFields+`,'value',l.observed_at)),
+            'license_history_count',(SELECT count(*) FROM platform_manager.account_license_history h WHERE h.account_id=a.account_id),
+            'license_renewal_channel',COALESCE((SELECT h.renewal_channel FROM platform_manager.account_license_history h
+                WHERE h.account_id=a.account_id AND h.source='amoSTART' AND h.license_until>h.previous_until
+                ORDER BY h.recorded_at DESC,h.id DESC LIMIT 1),'unknown'),
             'capabilities',$2::jsonb)
 			|| jsonb_strip_nulls(jsonb_build_object('identity_observed_at',i.observed_at,
                 'technical_tariff',(SELECT t.numeric_value=$3 FROM platform_manager.account_tariff_fields t

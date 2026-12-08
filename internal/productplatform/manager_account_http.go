@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"io"
 	"mime"
@@ -286,20 +285,24 @@ func (m managerHTTP) licenseHistory(w http.ResponseWriter, r *http.Request, env 
 		return
 	}
 	filters := url.Values{"limit": {"25"}}
+	limit := 25
+	var cursor string
 	for key, entries := range values {
-		if len(entries) != 1 || key != "limit" && key != "from" && key != "to" {
+		if len(entries) != 1 {
 			writeManagerError(w, http.StatusBadRequest, "validation_failed", env.RequestID, 0)
 			return
 		}
 		value := entries[0]
-		if key == "limit" {
-			_, err = accountInteger(value, 1, 100)
-		} else {
-			var day time.Time
-			day, err = time.Parse(time.DateOnly, value)
-			if day.Year() == 0 {
-				err = errManagerInput
-			}
+		switch key {
+		case "limit":
+			limit, err = accountInteger(value, 1, 100)
+		case "from", "to":
+			err = validateAccountDate(value)
+		case "cursor":
+			cursor = value
+			continue
+		default:
+			err = errManagerInput
 		}
 		if err != nil {
 			writeManagerError(w, http.StatusBadRequest, "validation_failed", env.RequestID, 0)
@@ -307,22 +310,30 @@ func (m managerHTTP) licenseHistory(w http.ResponseWriter, r *http.Request, env 
 		}
 		filters.Set(key, value)
 	}
-	if filters.Get("to") != "" && filters.Get("from") > filters.Get("to") {
+	if accountDateRangeReversed(filters.Get("from"), filters.Get("to")) {
 		writeManagerError(w, http.StatusBadRequest, "validation_failed", env.RequestID, 0)
 		return
 	}
-	at, err := m.store.accountVisibleAt(r.Context(), id)
+	hash := sha256.Sum256([]byte(id.String() + "?" + filters.Encode()))
+	var seek licenseHistorySeek
+	if cursor != "" {
+		seek, err = m.options.parseLicenseHistoryCursor(cursor, env.Actor, hash)
+		if err != nil {
+			writeManagerStoreError(w, env.RequestID, err)
+			return
+		}
+	}
+	page, next, err := m.store.readLicenseHistory(r.Context(), id, filters.Get("from"), filters.Get("to"), limit, seek)
 	if err != nil {
 		writeManagerStoreError(w, env.RequestID, err)
 		return
 	}
-	hash := sha256.Sum256([]byte(filters.Encode()))
-	writeLifecycleJSON(w, http.StatusOK, struct {
-		Items      []json.RawMessage `json:"items"`
-		Next       *string           `json:"next_cursor"`
-		SnapshotAt time.Time         `json:"snapshot_at"`
-		QueryHash  string            `json:"query_hash"`
-	}{Items: []json.RawMessage{}, SnapshotAt: at, QueryHash: hex.EncodeToString(hash[:])})
+	if next.id != uuid.Nil {
+		value := m.options.licenseHistoryCursor(next, env.Actor, hash)
+		page.Next = &value
+	}
+	page.QueryHash = hex.EncodeToString(hash[:])
+	writeLifecycleJSON(w, http.StatusOK, page)
 }
 
 func (m managerHTTP) accountWidgets(w http.ResponseWriter, r *http.Request, env managerEnvelope) {

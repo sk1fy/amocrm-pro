@@ -100,8 +100,8 @@ func enrollAmoStart(ctx context.Context, tx pgx.Tx) (bool, error) {
 	var account uuid.UUID
 	err := tx.QueryRow(ctx, `
         WITH candidates AS (
-            SELECT account_id FROM platform_manager.account_tariff_fields WHERE field='pay_type' AND trial_or_blocked_at IS NOT NULL
-            UNION SELECT account_id FROM platform_manager.account_refresh_slots WHERE component='license' AND payment_required_at IS NOT NULL
+            SELECT account_id FROM platform_manager.account_refresh_slots WHERE component='license' AND payment_required_at IS NOT NULL
+            UNION SELECT account_id FROM platform_manager.account_tariff_fields
         )
         SELECT a.account_id FROM candidates c JOIN platform_manager.visible_accounts a USING(account_id)
         LEFT JOIN platform_manager.account_identities i USING(account_id)
@@ -109,14 +109,14 @@ func enrollAmoStart(ctx context.Context, tx pgx.Tx) (bool, error) {
         LEFT JOIN platform_manager.account_refresh_slots ls ON ls.account_id=a.account_id AND ls.component='amostart'
         `+accountLicenseEvidenceJoins+`
         CROSS JOIN (SELECT statement_timestamp() AS as_of) license_clock
-        `+accountLicenseStatusJoin+`
         WHERE (ls.next_check_at IS NULL OR ls.next_check_at<=license_clock.as_of)
-          AND amo_license.state<>'paid'
-          AND (signals.trial_end<=license_clock.as_of
+          AND (EXISTS(SELECT FROM platform_manager.account_tariff_fields t
+                WHERE t.account_id=a.account_id AND (l.history_widget_at IS NULL OR t.observed_at>l.history_widget_at))
+            OR signals.trial_end<=license_clock.as_of
             OR (payment.blocked_at IS NOT NULL AND (signals.trial_at IS NULL OR payment.blocked_at>=signals.trial_at))
             OR (signals.trial_at IS NULL AND payment.paid_floor_at IS NOT NULL))
           AND NOT EXISTS(SELECT FROM platform_manager.account_profiles p WHERE p.account_id=a.account_id AND p.classification='Запрет работы')
-        ORDER BY ls.next_check_at NULLS FIRST,a.account_id LIMIT 1`).Scan(&account)
+        ORDER BY COALESCE(ls.next_check_at, date_trunc('day',license_clock.as_of)),a.account_id LIMIT 1`).Scan(&account)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}

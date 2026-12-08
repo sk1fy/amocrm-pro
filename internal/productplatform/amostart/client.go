@@ -40,6 +40,7 @@ type Config struct {
 type License struct {
 	Until  time.Time
 	Tariff string
+	PaidAt *time.Time
 }
 
 type Client struct {

@@ -2562,6 +2562,8 @@ components:
         previous_until: {type: [string, 'null'], format: date-time}
         paid_seat_limit: {type: [integer, 'null'], minimum: 0}
         active_users: {type: [integer, 'null'], minimum: 0}
+        duration_months: {type: integer, minimum: 1}
+        renewal_channel: {type: string, enum: [direct, partner, unknown]}
       required:
       - id
       - account_id
@@ -2831,6 +2833,8 @@ components:
       type: object
       additionalProperties: false
       properties:
+        license_history_count: {type: integer, minimum: 0}
+        license_renewal_channel: {type: string, enum: [direct, partner, unknown]}
         market_reauthorization:
           type: array
           description: Действующие установки, которым нужна переавторизация.
