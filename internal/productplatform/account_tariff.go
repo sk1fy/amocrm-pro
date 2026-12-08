@@ -45,6 +45,17 @@ func (s *LifecycleStore) RecordAccountLicense(ctx context.Context, input wire.Ac
 	if _, err := lockAccountClassification(ctx, tx, account); err != nil {
 		return err
 	}
+	trackLicenseDate := input.Hints.PayType != nil || input.Hints.TrialEnd != nil
+	var previous accountLicenseTerms
+	if trackLicenseDate {
+		if err := lockAccountLicenseHistory(ctx, tx, account); err != nil {
+			return err
+		}
+		previous, err = readLicenseTermsForHistory(ctx, tx, account)
+		if err != nil {
+			return err
+		}
+	}
 	if input.Hints.PayType != nil {
 		if err := storeAccountPayType(ctx, tx, account, input); err != nil {
 			return err
@@ -85,6 +96,17 @@ func (s *LifecycleStore) RecordAccountLicense(ctx context.Context, input wire.Ac
 		scope.AuthorizationSequence, input.ReceivedAt, input.Hints.TariffID, input.Hints.TrialEnd).Scan(&tariffUpdated)
 	if err != nil {
 		return err
+	}
+	if trackLicenseDate {
+		terms, err := readLicenseTermsForHistory(ctx, tx, account)
+		if err != nil {
+			return err
+		}
+		if terms.trial != nil {
+			if err := recordLicenseDateChange(ctx, tx, account, "widget", previous.current(), *terms.trial, input.ReceivedAt, nil); err != nil {
+				return err
+			}
+		}
 	}
 	if tariffUpdated {
 		tariffID := *input.Hints.TariffID

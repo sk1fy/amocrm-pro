@@ -86,6 +86,7 @@ func CheckManager(ctx context.Context, pool *pgxpool.Pool) error {
 		CROSS JOIN platform_manager.installation_deal_retries retry
 		CROSS JOIN platform_manager.account_profiles p
 		CROSS JOIN platform_manager.account_amostart_licenses license
+		CROSS JOIN platform_manager.account_license_history license_history
 		CROSS JOIN platform_manager.account_classification_changes status_change
 		CROSS JOIN platform_manager.account_snapshots accounts_snapshot
 		CROSS JOIN platform_manager.commands c
@@ -128,6 +129,7 @@ func CheckManager(ctx context.Context, pool *pgxpool.Pool) error {
            AND (SELECT bool_and(has_column_privilege('platform_manager.account_subscription_rosters',field,'UPDATE'))
                 FROM unnest(ARRAY['check_number','active_count','observed_at','previous_active_count']) field)
            AND has_table_privilege('platform_manager.account_amostart_licenses','INSERT,UPDATE')
+           AND has_table_privilege('platform_manager.account_license_history','SELECT,INSERT')
            AND has_table_privilege('platform_manager.installation_widget_versions','SELECT')
            AND has_table_privilege('platform_manager.installation_widget_versions','INSERT')
            AND has_column_privilege('platform_manager.installation_widget_versions','widget_version','UPDATE')
