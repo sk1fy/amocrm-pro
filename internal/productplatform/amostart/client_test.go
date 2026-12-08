@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -69,5 +70,31 @@ func TestLookupUsesPartnerSessionAndConfirmedDate(t *testing.T) {
 	}
 	if signIns != 1 {
 		t.Fatalf("partner session was not reused, sign-ins: %d", signIns)
+	}
+}
+
+func TestParseTariffKindWithoutInventingAnExpiry(t *testing.T) {
+	config := Config{Username: "partner", Password: "mock", Contract: "1", PartnerID: "2", UserID: "3",
+		TechnicalTariffNames: " Технический   тестовый ", OrdinaryTariffNames: "Расширенный"}
+	client, err := newClient(config, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	technicalPage := strings.Replace(billPage(""), "Расширенный", "ТЕХНИЧЕСКИЙ тестовый", 1)
+	technical, err := client.parseLicense([]byte(technicalPage))
+	if err != nil || technical.TariffKind != TechnicalTariff || !technical.Until.IsZero() {
+		t.Fatalf("technical tariff = %+v, %v", technical, err)
+	}
+	ordinary, err := client.parseLicense([]byte(billPage("")))
+	if err != nil || ordinary.TariffKind != OrdinaryTariff || !ordinary.Until.IsZero() {
+		t.Fatalf("ordinary tariff = %+v, %v", ordinary, err)
+	}
+	unknown := strings.Replace(billPage(""), "Расширенный", "Новый тариф", 1)
+	if _, err := client.parseLicense([]byte(unknown)); !errors.Is(err, ErrNoLicense) {
+		t.Fatalf("unknown tariff with no expiry returned %v", err)
+	}
+	config.OrdinaryTariffNames = "технический тестовый"
+	if _, err := newClient(config, ""); err == nil {
+		t.Fatal("accepted a tariff configured as both technical and ordinary")
 	}
 }

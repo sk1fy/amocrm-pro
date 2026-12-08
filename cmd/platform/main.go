@@ -351,6 +351,8 @@ func loadConfig(getenv func(string) string) (config, error) {
 		Username: getenv("PLATFORM_AMOSTART_USERNAME"), Password: getenv("PLATFORM_AMOSTART_PASSWORD"),
 		Contract: getenv("PLATFORM_AMOSTART_CONTRACT"), PartnerID: getenv("PLATFORM_AMOSTART_PARTNER_ID"),
 		UserID: getenv("PLATFORM_AMOSTART_USER_ID"), Discount: getenv("PLATFORM_AMOSTART_DISCOUNT"),
+		TechnicalTariffNames: getenv("PLATFORM_AMOSTART_TECHNICAL_TARIFF_NAMES"),
+		OrdinaryTariffNames:  getenv("PLATFORM_AMOSTART_ORDINARY_TARIFF_NAMES"),
 	})
 	if err != nil {
 		return config{}, err

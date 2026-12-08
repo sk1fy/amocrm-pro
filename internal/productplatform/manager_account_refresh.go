@@ -105,7 +105,13 @@ func (s managerStore) refreshAccount(ctx context.Context, cmd accountRefreshComm
 	if reserved.RowsAffected() == 0 {
 		return replayRefresh(ctx, tx, cmd, hash, errManagerConflict)
 	}
-	scope, err := accountSourceScope(ctx, tx, cmd.Account)
+	var technical bool
+	err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM platform_manager.account_refresh_exclusions
+		WHERE account_id=$1 AND technical AND NOT manual_block)`, cmd.Account).Scan(&technical)
+	if err != nil {
+		return nil, err
+	}
+	scope, err := nextAccountSource(ctx, tx, cmd.Account, uuid.Nil, true, true)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
@@ -117,7 +123,7 @@ func (s managerStore) refreshAccount(ctx context.Context, cmd accountRefreshComm
 		if part == refreshAmoStart {
 			seed = sourceScope{}
 		}
-		job, err := joinAccountRefresh(ctx, tx, cmd.Account, part, seed)
+		job, err := enqueueAccountRefresh(ctx, tx, cmd.Account, part, seed, technical)
 		if err != nil {
 			return nil, err
 		}
@@ -167,13 +173,18 @@ func nullableSeed(scope sourceScope) *uuid.UUID {
 }
 
 func joinAccountRefresh(ctx context.Context, tx pgx.Tx, account uuid.UUID, part accountComponent, scope sourceScope) (uuid.UUID, error) {
+	return enqueueAccountRefresh(ctx, tx, account, part, scope, false)
+}
+
+func enqueueAccountRefresh(ctx context.Context, tx pgx.Tx, account uuid.UUID, part accountComponent, scope sourceScope, replaceBackground bool) (uuid.UUID, error) {
 	var current *uuid.UUID
 	var previousFailure *string
 	err := tx.QueryRow(ctx, `
-		SELECT CASE WHEN j.status IN ('queued','running') THEN j.id END,
+		SELECT CASE WHEN j.status IN ('queued','running') AND (NOT $3 OR EXISTS (
+		           SELECT FROM platform_manager.account_refresh_work WHERE job_id=j.id)) THEN j.id END,
 		       CASE WHEN j.status='dead' THEN j.failure_code END
 		FROM platform_manager.account_refresh_slots s LEFT JOIN platform_jobs.jobs j ON j.id=s.job_id
-		WHERE s.account_id=$1 AND s.component=$2`, account, part).Scan(&current, &previousFailure)
+		WHERE s.account_id=$1 AND s.component=$2`, account, part, replaceBackground).Scan(&current, &previousFailure)
 	if err != nil {
 		return uuid.Nil, err
 	}

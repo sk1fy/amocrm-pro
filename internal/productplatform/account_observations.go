@@ -69,17 +69,18 @@ type accountScopeReader interface {
 }
 
 func accountSourceScope(ctx context.Context, db accountScopeReader, account uuid.UUID) (sourceScope, error) {
-	return nextAccountSource(ctx, db, account, uuid.Nil)
+	return nextAccountSource(ctx, db, account, uuid.Nil, false, false)
 }
 
-func nextAccountSource(ctx context.Context, db accountScopeReader, account, after uuid.UUID) (sourceScope, error) {
+func nextAccountSource(ctx context.Context, db accountScopeReader, account, after uuid.UUID, useRefreshPolicy, manual bool) (sourceScope, error) {
 	var scope sourceScope
 	err := db.QueryRow(ctx, `
  SELECT amo_account_id,installation_id,integration_id,generation,authorization_sequence,observation_only
  FROM platform_manager.account_read_sources m
  WHERE account_id=$1 AND installation_id>$2
- AND NOT EXISTS(SELECT FROM platform_manager.account_profiles p WHERE p.account_id=m.account_id AND p.classification='Запрет работы')
- ORDER BY installation_id LIMIT 1`, account, after).Scan(&scope.AmoAccount, &scope.Installation, &scope.Integration, &scope.Generation, &scope.AuthorizationSequence, &scope.ObservationOnly)
+ AND NOT EXISTS(SELECT FROM platform_manager.account_profiles p WHERE NOT $3 AND p.account_id=m.account_id AND p.classification='Запрет работы')
+ AND NOT EXISTS(SELECT FROM platform_manager.account_refresh_exclusions x WHERE $3 AND x.account_id=m.account_id AND (x.manual_block OR (x.technical AND NOT $4)))
+ ORDER BY installation_id LIMIT 1`, account, after, useRefreshPolicy, manual).Scan(&scope.AmoAccount, &scope.Installation, &scope.Integration, &scope.Generation, &scope.AuthorizationSequence, &scope.ObservationOnly)
 	return scope, err
 }
 
@@ -129,6 +130,14 @@ func (o *AccountObserver) RefreshJob(ctx context.Context, job queue.Job) queue.C
 			return skipAmoMarket(p.Account, job.ID, "")
 		}
 	}
+	manual := false
+	if p.Component.valid() && job.ID != uuid.Nil {
+		err := o.pool.QueryRow(ctx, `SELECT EXISTS(
+			SELECT FROM platform_manager.account_refresh_work WHERE job_id=$1 AND component=$2)`, job.ID, p.Component).Scan(&manual)
+		if err != nil {
+			return queue.Completion{Outcome: queue.Outcome{FailureCode: accountSourceUnavailable, Retry: true}}
+		}
+	}
 	var scope sourceScope
 	var observation accountObservation
 	var inventory []inventoryEntry
@@ -140,12 +149,23 @@ func (o *AccountObserver) RefreshJob(ctx context.Context, job queue.Job) queue.C
 	case refreshAmoMarket:
 		scope, observation, outcome = o.readAmoMarket(ctx, p.Account)
 	case refreshAmoStart:
-		amoStart, outcome = o.readAmoStart(ctx, p.Account)
+		amoStart, outcome = o.readAmoStart(ctx, p.Account, manual)
 	default:
-		scope, observation, outcome = o.readAccountComponent(ctx, p)
+		scope, observation, outcome = o.readAccountComponent(ctx, p, manual)
 	}
 	return queue.Completion{Publish: func(ctx context.Context, tx pgx.Tx) (queue.Outcome, error) {
 		var err error
+		if job.ID != uuid.Nil && p.Component.valid() {
+			var current uuid.UUID
+			err := tx.QueryRow(ctx, `SELECT job_id FROM platform_manager.account_refresh_slots
+				WHERE account_id=$1 AND component=$2 AND job_id=$3 FOR UPDATE`, p.Account, p.Component, job.ID).Scan(&current)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return queue.Outcome{FailureCode: accountSourceChanged}, nil
+			}
+			if err != nil {
+				return outcome, err
+			}
+		}
 		switch p.Component {
 		case refreshAmoStart:
 			if outcome.FailureCode == "" {
@@ -168,24 +188,28 @@ func (o *AccountObserver) RefreshJob(ctx context.Context, job queue.Job) queue.C
 		_, err = tx.Exec(ctx, `UPDATE platform_manager.account_refresh_slots SET attempted_at=statement_timestamp(),
       result_code=NULLIF($3,''), succeeded_at=CASE WHEN $3='' THEN statement_timestamp() ELSE succeeded_at END,
       payment_required_at=GREATEST(payment_required_at,$4::timestamptz)
-      WHERE account_id=$1 AND component=$2`, p.Account, p.Component, outcome.FailureCode, paymentRequiredAt)
+      WHERE account_id=$1 AND component=$2 AND ($5='00000000-0000-0000-0000-000000000000'::uuid OR job_id=$5)`, p.Account, p.Component, outcome.FailureCode, paymentRequiredAt, job.ID)
 		return outcome, err
 	}}
 }
 
-func (o *AccountObserver) readAccountComponent(ctx context.Context, p accountRefreshPayload) (sourceScope, accountObservation, queue.Outcome) {
+func (o *AccountObserver) readAccountComponent(ctx context.Context, p accountRefreshPayload, manual bool) (sourceScope, accountObservation, queue.Outcome) {
 	var scope sourceScope
 	var observation accountObservation
 	var outcome queue.Outcome
 	var blocked bool
-	if err := o.pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM platform_manager.account_profiles WHERE account_id=$1 AND classification='Запрет работы')`, p.Account).Scan(&blocked); err != nil {
+	useRefreshPolicy := p.Component.valid()
+	if err := o.pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM platform_manager.account_profiles
+		WHERE NOT $2 AND account_id=$1 AND classification='Запрет работы') OR EXISTS(
+		SELECT FROM platform_manager.account_refresh_exclusions WHERE $2 AND account_id=$1
+		AND (manual_block OR (technical AND NOT $3)))`, p.Account, useRefreshPolicy, manual).Scan(&blocked); err != nil {
 		return scope, observation, queue.Outcome{FailureCode: accountSourceUnavailable, Retry: true}
 	}
 	if blocked {
 		return scope, observation, queue.Outcome{FailureCode: "account_blocked"}
 	}
 	for {
-		next, err := nextAccountSource(ctx, o.pool, p.Account, scope.Installation)
+		next, err := nextAccountSource(ctx, o.pool, p.Account, scope.Installation, useRefreshPolicy, manual)
 		if errors.Is(err, pgx.ErrNoRows) {
 			if outcome.FailureCode == "" {
 				outcome = o.missingSource(ctx, p.Account)
@@ -523,11 +547,14 @@ func (o *AccountObserver) enroll(ctx context.Context, scanAmoStart bool) error {
  LEFT JOIN platform_jobs.jobs j ON j.id=s.job_id
  LEFT JOIN LATERAL (SELECT CASE WHEN NOT m.observation_only THEN m.installation_id END AS installation_id,m.generation,m.authorization_sequence FROM platform_manager.account_read_sources m
      WHERE m.account_id=a.account_id AND (part.component<>'amo_market' OR NOT m.observation_only) ORDER BY m.installation_id LIMIT 1) src ON true
- WHERE (part.component<>'installations' OR $2)
+ LEFT JOIN platform_manager.account_refresh_exclusions x ON x.account_id=a.account_id
+ WHERE NOT COALESCE(x.technical,false)
+ AND (part.component NOT IN ('license','users') OR NOT COALESCE(x.manual_block,false))
+ AND (part.component<>'installations' OR $2)
  AND (part.component<>'amo_market' OR ((a.amo_account_id=ANY($3::bigint[]) OR $4)
      AND (NOT $5 OR EXISTS(SELECT FROM platform_manager.account_identities ai WHERE ai.account_id=a.account_id AND ai.current_domain LIKE '%.amocrm.ru'))
      AND src.installation_id IS NOT NULL
-     AND NOT EXISTS(SELECT FROM platform_manager.account_profiles p WHERE p.account_id=a.account_id AND p.classification='Запрет работы')
+     AND NOT COALESCE(x.manual_block,false)
      AND EXISTS(SELECT FROM platform_manager.amo_market_settings WHERE enabled)))
  AND (part.component='installations' OR NOT $2 OR src.installation_id IS NOT NULL OR EXISTS(
       SELECT FROM platform_manager.account_refresh_slots done JOIN platform_jobs.jobs dj ON dj.id=done.job_id
@@ -536,7 +563,7 @@ func (o *AccountObserver) enroll(ctx context.Context, scanAmoStart bool) error {
  AND (j.id IS NULL OR j.status IN ('succeeded','dead'))
  AND (s.next_check_at IS NULL OR s.next_check_at<=statement_timestamp()
      OR (part.component<>'installations' AND src.installation_id IS NOT NULL
-         AND NOT EXISTS(SELECT FROM platform_manager.account_profiles p WHERE p.account_id=a.account_id AND p.classification='Запрет работы')
+         AND NOT COALESCE(x.manual_block,false)
          AND (s.seed_installation_id,s.seed_generation,s.seed_authorization_sequence)
                 IS DISTINCT FROM (src.installation_id,src.generation,src.authorization_sequence)))
  ORDER BY s.next_check_at NULLS FIRST,a.account_id,part.component LIMIT $1`, limit, o.directory != nil, o.market.accountIDs(), o.market != nil && o.market.allAccounts, o.market.russianOnly())
@@ -567,7 +594,7 @@ func (o *AccountObserver) enroll(ctx context.Context, scanAmoStart bool) error {
 					continue
 				}
 			} else {
-				scope, err = accountSourceScope(ctx, tx, s.account)
+				scope, err = nextAccountSource(ctx, tx, s.account, uuid.Nil, true, false)
 			}
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return err

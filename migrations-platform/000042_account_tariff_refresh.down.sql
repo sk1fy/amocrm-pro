@@ -1,0 +1,3 @@
+DROP VIEW platform_manager.account_refresh_exclusions;
+DROP TABLE platform_manager.account_amostart_tariffs;
+DROP INDEX platform_manager.account_refresh_work_job;

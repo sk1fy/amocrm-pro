@@ -83,14 +83,14 @@ func TestPlatformAccountLicenseHistory(t *testing.T) {
 		}))
 		return &at
 	}
-	firstWidgetAt := report(now.Add(time.Minute))
+	// Daily scheduling does not require widget evidence; history still does.
 	tx, err := jobs.Begin(ctx)
 	mustManager(t, err)
 	defer tx.Rollback(ctx)
 	added, err := enrollAmoStart(ctx, tx)
 	mustManager(t, err)
 	if !added {
-		t.Fatal("paid account was not enrolled for automatic amoSTART refresh")
+		t.Fatal("account without widget evidence was not enrolled for daily amoSTART refresh")
 	}
 	mustManager(t, tx.Commit(ctx))
 	var scheduled uuid.UUID
@@ -98,6 +98,7 @@ func TestPlatformAccountLicenseHistory(t *testing.T) {
 	if scheduled != account {
 		t.Fatalf("scheduled amoSTART account %s, want %s", scheduled, account)
 	}
+	firstWidgetAt := report(now.Add(time.Minute))
 	firstEnd := until.AddDate(0, 6, 0)
 	secondEnd := time.Date(firstEnd.Year()+1, time.May, 31, 0, 0, 0, 0, pilot.zone)
 	observe(now.Add(2*time.Minute), firstEnd, nil, "")
@@ -146,4 +147,83 @@ func TestPlatformAccountLicenseHistory(t *testing.T) {
 	if summary.Count != 3 || summary.Channel != "unknown" {
 		t.Fatalf("renewal after expiry without payment date = %+v, want three changes and unknown", summary)
 	}
+
+	// A tariff from amoSTART governs scheduling independently of the paid date.
+	// The existing widget-based profile and manual manager bans stay intact.
+	checkTariff := func(at time.Time, kind amostart.TariffKind, manual bool, wantFailure string) {
+		t.Helper()
+		tx, err := jobs.Begin(ctx)
+		mustManager(t, err)
+		defer tx.Rollback(ctx)
+		license := amostart.License{Tariff: "Confirmed cabinet tariff", TariffKind: kind}
+		if kind == amostart.TechnicalTariff {
+			license.Until = at.AddDate(0, 6, 0)
+		}
+		outcome, err := publishAmoStart(ctx, tx, account, amoStartObservation{AmoAccount: amoID, At: at, Manual: manual,
+			License: license})
+		mustManager(t, err)
+		if outcome.FailureCode != wantFailure {
+			t.Fatalf("kind %q manual=%t outcome=%+v, want %q", kind, manual, outcome, wantFailure)
+		}
+		mustManager(t, tx.Commit(ctx))
+	}
+	assertTechnical := func(want bool) {
+		t.Helper()
+		var technical bool
+		mustManager(t, jobs.QueryRow(ctx, `SELECT technical FROM platform_manager.account_refresh_exclusions WHERE account_id=$1`, account).Scan(&technical))
+		if technical != want {
+			t.Fatalf("technical=%t, want %t", technical, want)
+		}
+	}
+	at := afterExpiry.Add(time.Minute)
+	checkTariff(at, amostart.TechnicalTariff, false, "amostart_license_unavailable")
+	assertTechnical(true)
+	var paidEnd, paidBaseline time.Time
+	mustManager(t, jobs.QueryRow(ctx, `SELECT license_until,history_until FROM platform_manager.account_amostart_licenses
+		WHERE account_id=$1`, account).Scan(&paidEnd, &paidBaseline))
+	if !paidEnd.Equal(secondEnd.AddDate(0, 6, 0)) || !paidBaseline.Equal(paidEnd) {
+		t.Fatalf("technical period changed the paid expiry or history baseline: %s / %s", paidEnd, paidBaseline)
+	}
+
+	var backgroundJob uuid.UUID
+	mustManager(t, jobs.QueryRow(ctx, `SELECT job_id FROM platform_manager.account_refresh_slots
+		WHERE account_id=$1 AND component='amostart'`, account).Scan(&backgroundJob))
+	manualRefresh := func() uuid.UUID {
+		t.Helper()
+		cmd := accountRefreshCommand{ID: uuid.New(), Key: uuid.New(), Account: account, Subject: env.Actor.Subject,
+			Input: accountRefreshInput{Components: []accountComponent{refreshAmoStart, refreshLicense, refreshUsers}, Reason: "Tariff recheck"}}
+		_, err := manager.store.refreshAccount(ctx, cmd, true)
+		mustManager(t, err)
+		var id uuid.UUID
+		mustManager(t, jobs.QueryRow(ctx, `SELECT job_id FROM platform_manager.account_refresh_work
+			WHERE command_id=$1 AND component='amostart'`, cmd.ID).Scan(&id))
+		return id
+	}
+	manualJob := manualRefresh()
+	if manualJob == backgroundJob || manualRefresh() != manualJob {
+		t.Fatal("manual recheck must replace background work and reuse an existing manual recheck")
+	}
+	checkTariff(at.Add(time.Minute), amostart.OrdinaryTariff, false, accountSourceChanged)
+	checkTariff(at.Add(time.Minute), "", true, "amostart_license_unavailable")
+	assertTechnical(true)
+	checkTariff(at.Add(time.Minute), amostart.OrdinaryTariff, true, "amostart_license_unavailable")
+	assertTechnical(false)
+	checkTariff(at, amostart.TechnicalTariff, true, "amostart_license_unavailable")
+	assertTechnical(false)
+
+	mustManager(t, NewLifecycleStore(jobs).RecordAccountLicense(ctx, wire.AccountLicenseRequest{
+		Scope:      wire.ActivationScope{Installation: pilot.installation, Integration: pilot.integration, Account: amoID, Generation: 1, AuthorizationSequence: 1},
+		ReceivedAt: at.Add(2 * time.Minute), Hints: wire.AccountLicenseHints{TariffID: new(technicalAccountTariffID)},
+	}))
+	assertTechnical(true)
+	checkTariff(at.Add(time.Minute), amostart.OrdinaryTariff, true, "amostart_license_unavailable")
+	assertTechnical(true)
+	checkTariff(at.Add(3*time.Minute), amostart.OrdinaryTariff, true, "amostart_license_unavailable")
+	assertTechnical(false)
+
+	_, err = owner.Exec(ctx, `UPDATE platform_manager.account_profiles
+		SET classification='Запрет работы',technical_classification_version=NULL WHERE account_id=$1`, account)
+	mustManager(t, err)
+	checkTariff(at.Add(4*time.Minute), amostart.OrdinaryTariff, true, accountSourceChanged)
+
 }
