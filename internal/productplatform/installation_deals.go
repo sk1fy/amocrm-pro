@@ -109,7 +109,7 @@ func (o *AccountObserver) refreshInstallationDealUsers(ctx context.Context, epis
 	if err != nil {
 		return err
 	}
-	observation, outcome := observeAccount(ctx, o.gateway, scope, refreshUsers)
+	observation, outcome := observeAccount(ctx, o.gateway, scope, accountRefreshPayload{Component: refreshUsers})
 	if outcome.FailureCode != "" {
 		return nil
 	}

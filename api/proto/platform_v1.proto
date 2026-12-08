@@ -47,6 +47,7 @@ enum AccountObservationComponent {
   ACCOUNT_OBSERVATION_COMPONENT_LICENSE = 1;
   ACCOUNT_OBSERVATION_COMPONENT_USERS = 2;
   ACCOUNT_OBSERVATION_COMPONENT_CALLS = 3;
+  ACCOUNT_OBSERVATION_COMPONENT_PIPELINES = 4;
 }
 
 message ObserveAccountRequest {
@@ -57,6 +58,8 @@ message ObserveAccountRequest {
   uint64 authorization_sequence = 5;
   AccountObservationComponent component = 6;
   bool observation_only = 7;
+  string period_from = 8;
+  string period_to = 9;
 }
 
 message ObserveAmoMarketRequest {
@@ -80,11 +83,31 @@ message AccountObservation {
     AccountPaymentRequired payment_required = 4;
     AccountCallReport call_report = 5;
     AmoMarketObservation amo_market = 6;
+    PipelineReport pipeline_report = 7;
   }
 }
 
 // The authorized account identity endpoint replied with HTTP 402.
 message AccountPaymentRequired {}
+
+message PipelineReport {
+  string time_zone = 1;
+  repeated PipelineReportRow pipelines = 2;
+}
+message PipelineReportRow {
+  string id = 1;
+  string name = 2;
+  repeated PipelineReportStage stages = 3;
+}
+message PipelineReportStage {
+  string id = 1;
+  string name = 2;
+  string kind = 3;
+  int64 created_count = 4;
+  int64 created_sum = 5;
+  int64 closed_count = 6;
+  int64 closed_sum = 7;
+}
 
 message AccountCallReport {
   string time_zone = 1;

@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sk1fy/amocrm-pro/internal/productplatform/queue"
+	"github.com/sk1fy/amocrm-pro/internal/serviceapi"
 )
 
 const accountRefreshKind = "account.refresh"
@@ -28,6 +29,7 @@ const (
 	refreshAmoStart      accountComponent = "amostart"
 	refreshInstallations accountComponent = "installations"
 	refreshCalls         accountComponent = "calls"
+	refreshPipelines     accountComponent = "pipelines"
 	refreshAmoMarket     accountComponent = "amo_market"
 )
 
@@ -36,8 +38,9 @@ func (c accountComponent) valid() bool {
 }
 
 type accountRefreshInput struct {
-	Components []accountComponent `json:"components"`
-	Reason     string             `json:"reason"`
+	Components     []accountComponent         `json:"components"`
+	Reason         string                     `json:"reason"`
+	PipelinePeriod *serviceapi.PipelinePeriod `json:"pipeline_period,omitempty"`
 }
 
 func (i *accountRefreshInput) normalize() bool {
@@ -123,7 +126,12 @@ func (s managerStore) refreshAccount(ctx context.Context, cmd accountRefreshComm
 		if part == refreshAmoStart {
 			seed = sourceScope{}
 		}
-		job, err := enqueueAccountRefresh(ctx, tx, cmd.Account, part, seed, technical)
+		var job uuid.UUID
+		if part == refreshPipelines {
+			job, err = enqueuePipelineReport(ctx, tx, cmd.Account, seed, *cmd.Input.PipelinePeriod)
+		} else {
+			job, err = enqueueAccountRefresh(ctx, tx, cmd.Account, part, seed, technical)
+		}
 		if err != nil {
 			return nil, err
 		}

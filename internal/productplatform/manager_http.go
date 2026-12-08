@@ -68,6 +68,8 @@ func ManagerHandler(pool *pgxpool.Pool, options *ManagerOptions, accountGateway 
 	mux.HandleFunc("POST "+managerPath+"accounts/{id}/refresh", managerAuthorized("clients.write", true, api.refreshAccount))
 	mux.HandleFunc("GET "+managerPath+"accounts/{id}/call-report", managerAuthorized("clients.read", false, api.callReport))
 	mux.HandleFunc("POST "+managerPath+"accounts/{id}/call-report/refresh", managerAuthorized("clients.write", true, api.refreshCallReport))
+	mux.HandleFunc("GET "+managerPath+"accounts/{id}/pipeline-report", managerAuthorized("clients.read", false, api.pipelineReport))
+	mux.HandleFunc("POST "+managerPath+"accounts/{id}/pipeline-report/refresh", managerAuthorized("clients.write", true, api.refreshPipelineReport))
 	mux.HandleFunc("GET "+managerPath+"operations/{id}", managerAuthorized("clients.write", false, api.operation))
 	mux.HandleFunc("POST "+managerPath+"accounts/{id}/renewals", managerAuthorized("clients.renew", true, api.createAccountRenewal))
 	mux.HandleFunc("POST "+managerPath+"accounts/{id}/subscription", managerAuthorized("clients.renew", true, api.changeSubscription))
@@ -565,6 +567,8 @@ func writeManagerStoreError(w http.ResponseWriter, requestID uuid.UUID, err erro
 		writeManagerError(w, http.StatusForbidden, "permission_denied", requestID, 0)
 	case errors.Is(err, errManagerNotFound):
 		writeManagerError(w, http.StatusNotFound, "resource_not_found", requestID, 0)
+	case errors.Is(err, errPipelinePeriodBusy):
+		writeManagerError(w, http.StatusConflict, "pipeline_period_busy", requestID, 0)
 	case errors.Is(err, errManagerConflict):
 		writeManagerError(w, http.StatusConflict, "idempotency_conflict", requestID, 0)
 	case errors.Is(err, errManagerCursor):

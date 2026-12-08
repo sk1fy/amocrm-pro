@@ -85,8 +85,10 @@ func nextAccountSource(ctx context.Context, db accountScopeReader, account, afte
 }
 
 type accountRefreshPayload struct {
-	Account   uuid.UUID        `json:"account_id"`
-	Component accountComponent `json:"component"`
+	JobID          uuid.UUID                 `json:"-"`
+	PipelinePeriod serviceapi.PipelinePeriod `json:"-"`
+	Account        uuid.UUID                 `json:"account_id"`
+	Component      accountComponent          `json:"component"`
 }
 
 type accountIdentityObservation struct {
@@ -110,12 +112,13 @@ type accountObservation struct {
 	Active          int
 	PaymentRequired bool
 	CallReport      *accountCallReportSnapshot
+	PipelineReport  *serviceapi.ObservedPipelineReport
 }
 
 func (o *AccountObserver) RefreshJob(ctx context.Context, job queue.Job) queue.Completion {
 	var p accountRefreshPayload
 	if json.Unmarshal(job.Payload, &p) != nil || p.Account == uuid.Nil ||
-		(!p.Component.valid() && p.Component != refreshInstallations && p.Component != refreshCalls && p.Component != refreshAmoMarket) {
+		(!p.Component.valid() && p.Component != refreshInstallations && p.Component != refreshCalls && p.Component != refreshAmoMarket && p.Component != refreshPipelines) {
 		return queue.Completion{Outcome: queue.Outcome{FailureCode: "invalid_refresh_job"}}
 	}
 	if p.Component == refreshAmoMarket {
@@ -130,7 +133,18 @@ func (o *AccountObserver) RefreshJob(ctx context.Context, job queue.Job) queue.C
 			return skipAmoMarket(p.Account, job.ID, "")
 		}
 	}
-	manual := false
+	p.JobID = job.ID
+	manual := p.Component == refreshPipelines
+	if p.Component == refreshPipelines {
+		err := o.pool.QueryRow(ctx, `SELECT period_from::text,period_to::text FROM platform_manager.account_pipeline_reports
+			WHERE account_id=$1 AND job_id=$2`, p.Account, job.ID).Scan(&p.PipelinePeriod.From, &p.PipelinePeriod.To)
+		if errors.Is(err, pgx.ErrNoRows) || err == nil && !p.PipelinePeriod.Valid() {
+			return queue.Completion{Outcome: queue.Outcome{FailureCode: "invalid_refresh_job"}}
+		}
+		if err != nil {
+			return queue.Completion{Outcome: queue.Outcome{FailureCode: accountSourceUnavailable, Retry: true}}
+		}
+	}
 	if p.Component.valid() && job.ID != uuid.Nil {
 		err := o.pool.QueryRow(ctx, `SELECT EXISTS(
 			SELECT FROM platform_manager.account_refresh_work WHERE job_id=$1 AND component=$2)`, job.ID, p.Component).Scan(&manual)
@@ -155,7 +169,7 @@ func (o *AccountObserver) RefreshJob(ctx context.Context, job queue.Job) queue.C
 	}
 	return queue.Completion{Publish: func(ctx context.Context, tx pgx.Tx) (queue.Outcome, error) {
 		var err error
-		if job.ID != uuid.Nil && p.Component.valid() {
+		if job.ID != uuid.Nil && (p.Component.valid() || p.Component == refreshPipelines) {
 			var current uuid.UUID
 			err := tx.QueryRow(ctx, `SELECT job_id FROM platform_manager.account_refresh_slots
 				WHERE account_id=$1 AND component=$2 AND job_id=$3 FOR UPDATE`, p.Account, p.Component, job.ID).Scan(&current)
@@ -182,7 +196,7 @@ func (o *AccountObserver) RefreshJob(ctx context.Context, job queue.Job) queue.C
 			return outcome, err
 		}
 		var paymentRequiredAt *time.Time
-		if outcome.FailureCode == accountPaymentRequired {
+		if p.Component == refreshLicense && outcome.FailureCode == accountPaymentRequired {
 			paymentRequiredAt = &observation.At
 		}
 		_, err = tx.Exec(ctx, `UPDATE platform_manager.account_refresh_slots SET attempted_at=statement_timestamp(),
@@ -220,10 +234,10 @@ func (o *AccountObserver) readAccountComponent(ctx context.Context, p accountRef
 			return scope, observation, queue.Outcome{FailureCode: accountSourceUnavailable, Retry: true}
 		}
 		scope = next
-		if p.Component == refreshCalls && scope.ObservationOnly {
+		if (p.Component == refreshCalls || p.Component == refreshPipelines) && scope.ObservationOnly {
 			continue
 		}
-		observation, outcome = observeAccount(ctx, o.gateway, scope, p.Component)
+		observation, outcome = observeAccount(ctx, o.gateway, scope, p)
 		if outcome.FailureCode != "source_permission_denied" && outcome.FailureCode != accountSourceChanged {
 			return scope, observation, outcome
 		}
@@ -244,16 +258,19 @@ func (o *AccountObserver) missingSource(ctx context.Context, account uuid.UUID) 
 }
 
 func observeAccount(ctx context.Context, gateway accountObservationGateway, scope sourceScope,
-	part accountComponent) (accountObservation, queue.Outcome) {
+	p accountRefreshPayload) (accountObservation, queue.Outcome) {
+	part, period := p.Component, p.PipelinePeriod
 	component := platformpb.AccountObservationComponent_ACCOUNT_OBSERVATION_COMPONENT_LICENSE
 	if part == refreshUsers {
 		component = platformpb.AccountObservationComponent_ACCOUNT_OBSERVATION_COMPONENT_USERS
 	} else if part == refreshCalls {
 		component = platformpb.AccountObservationComponent_ACCOUNT_OBSERVATION_COMPONENT_CALLS
+	} else if part == refreshPipelines {
+		component = platformpb.AccountObservationComponent_ACCOUNT_OBSERVATION_COMPONENT_PIPELINES
 	}
 	response, err := gateway.ObserveAccount(ctx, &platformpb.ObserveAccountRequest{
 		ObservationOnly: scope.ObservationOnly, AmoAccountId: scope.AmoAccount, CoreInstallationId: scope.Installation.String(), IntegrationId: scope.Integration.String(),
-		Generation: uint64(scope.Generation), AuthorizationSequence: uint64(scope.AuthorizationSequence), Component: component,
+		Generation: uint64(scope.Generation), AuthorizationSequence: uint64(scope.AuthorizationSequence), Component: component, PeriodFrom: period.From, PeriodTo: period.To,
 	})
 	if err == nil {
 		err = ctx.Err()
@@ -307,6 +324,14 @@ func decodeAccountObservation(response *platformpb.AccountObservation, part acco
 		return accountObservation{}, false
 	}
 	out := accountObservation{At: at}
+	if part == refreshPipelines {
+		if response.GetPaymentRequired() != nil {
+			out.PaymentRequired = true
+			return out, true
+		}
+		out.PipelineReport = decodePipelineReport(response.GetPipelineReport())
+		return out, out.PipelineReport != nil
+	}
 	if part == refreshCalls {
 		if response.GetPaymentRequired() != nil {
 			out.PaymentRequired = true
@@ -438,6 +463,9 @@ func publishAccountObservation(ctx context.Context, tx pgx.Tx, p accountRefreshP
 	}
 	if p.Component == refreshCalls {
 		return publishCallReport(ctx, tx, p.Account, obs)
+	}
+	if p.Component == refreshPipelines {
+		return publishPipelineReport(ctx, tx, p, obs)
 	}
 	if p.Component == refreshAmoMarket {
 		return publishAmoMarket(ctx, tx, p.Account, scope, obs)

@@ -25,6 +25,7 @@ import (
 	"github.com/sk1fy/amocrm-pro/internal/productplatform/companysource"
 	"github.com/sk1fy/amocrm-pro/internal/productplatform/queue"
 	"github.com/sk1fy/amocrm-pro/internal/productplatform/storage"
+	"github.com/sk1fy/amocrm-pro/internal/serviceapi"
 	"github.com/sk1fy/amocrm-pro/internal/servicerpc/platformpb"
 	"github.com/sk1fy/amocrm-pro/internal/widgetauth"
 )
@@ -157,11 +158,15 @@ func run() error {
 		}
 		queueConfig := queue.DefaultConfig(cfg.workers)
 		queueConfig.HandlerTimeoutByKind = make(map[queue.Kind]time.Duration)
+		if accountObserver != nil {
+			queueConfig.HandlerTimeoutByKind[productplatform.AccountRefreshJob] = serviceapi.PipelineReportTimeout + 10*time.Second
+			queueConfig.LeaseDuration = max(queueConfig.LeaseDuration, serviceapi.PipelineReportTimeout+30*time.Second)
+		}
 		if companyObserver != nil {
 			companyKind := companyObserver.Kind()
 			handlers[companyKind] = companyObserver.RefreshJob
 			queueConfig.HandlerTimeoutByKind[companyKind] = companycrm.ReadTimeout + 10*time.Second
-			queueConfig.LeaseDuration = companycrm.ReadTimeout + 30*time.Second
+			queueConfig.LeaseDuration = max(queueConfig.LeaseDuration, companycrm.ReadTimeout+30*time.Second)
 		}
 		if companyDeals != nil {
 			deals := productplatform.InstallationDeals{
