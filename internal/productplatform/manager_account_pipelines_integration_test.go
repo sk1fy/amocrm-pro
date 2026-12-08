@@ -2,6 +2,7 @@ package productplatform
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/sk1fy/amocrm-pro/internal/productplatform/queue"
 	"github.com/sk1fy/amocrm-pro/internal/productplatform/storage"
+	"github.com/sk1fy/amocrm-pro/internal/serviceapi"
 	"github.com/sk1fy/amocrm-pro/internal/servicerpc/platformpb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -23,6 +25,11 @@ import (
 type pipelineReportTestGateway struct{ paymentRequired atomic.Bool }
 
 func (g *pipelineReportTestGateway) ObserveAccount(_ context.Context, req *platformpb.ObserveAccountRequest, _ ...grpc.CallOption) (*platformpb.AccountObservation, error) {
+	if req.GetAmoAccountId() == 2542 && !req.GetObservationOnly() && req.GetComponent() == platformpb.AccountObservationComponent_ACCOUNT_OBSERVATION_COMPONENT_PIPELINE_CATALOG && req.GetPeriodFrom() == "" && req.GetPeriodTo() == "" {
+		return &platformpb.AccountObservation{ObservedAt: timestamppb.Now(), Result: &platformpb.AccountObservation_PipelineCatalog{
+			PipelineCatalog: &platformpb.PipelineCatalog{Pipelines: []*platformpb.PipelineReportRow{{Id: "21", Name: "Воронка", Stages: []*platformpb.PipelineReportStage{{Id: "142", Name: "Успешно", Kind: "won"}}}}},
+		}}, nil
+	}
 	if req.GetAmoAccountId() != 2542 || req.GetObservationOnly() || req.GetComponent() != platformpb.AccountObservationComponent_ACCOUNT_OBSERVATION_COMPONENT_PIPELINES ||
 		req.GetPeriodFrom() != "2026-11-01" || req.GetPeriodTo() != "2026-11-30" {
 		return nil, status.Error(codes.InvalidArgument, "wrong pipeline report scope")
@@ -67,7 +74,9 @@ func TestPlatformPipelineReport(t *testing.T) {
 	mustManager(t, owner.QueryRow(ctx, `SELECT id FROM platform_lifecycle.accounts WHERE amo_account_id=2542`).Scan(&account))
 	cfg, err := ParseManagerOptions("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8", "UTC")
 	mustManager(t, err)
-	server := httptest.NewServer(ManagerHandler(jobs, cfg, true))
+	gateway := &pipelineReportTestGateway{}
+	observer := NewAccountObserver(jobs, gateway)
+	server := httptest.NewServer(ManagerHandler(jobs, cfg, true, observer))
 	defer server.Close()
 	writer := managerTestActor{subject: uuid.New(), version: 1, grants: []string{"clients.read", "clients.write"}}
 	reader := managerTestActor{subject: uuid.New(), version: 1, grants: []string{"clients.read"}}
@@ -82,6 +91,20 @@ func TestPlatformPipelineReport(t *testing.T) {
 	if got := read(path + query); got.State != "unknown" || got.Value != nil {
 		t.Fatalf("initial report: %+v", got)
 	}
+	catalogPath := server.URL + managerPath + "accounts/" + account.String() + "/pipeline-catalog"
+	catalog := managerJSON[serviceapi.ObservedPipelineCatalog](t,
+		managerRequest(t, http.DefaultClient, http.MethodGet, catalogPath, reader, managerTestCommand{}, "", http.StatusOK).body)
+	if len(catalog.Pipelines) != 1 || catalog.Pipelines[0].Name != "Воронка" {
+		t.Fatalf("empty report should have a catalog: %+v", catalog)
+	}
+	historyPath := server.URL + managerPath + "accounts/" + account.String() + "/pipeline-reports"
+	history := func() []savedPipelineReport {
+		return managerJSON[struct{ Items []savedPipelineReport }](t,
+			managerRequest(t, http.DefaultClient, http.MethodGet, historyPath, reader, managerTestCommand{}, "", http.StatusOK).body).Items
+	}
+	if items := history(); len(items) != 0 {
+		t.Fatalf("initial saved reports: %+v", items)
+	}
 	managerRequest(t, http.DefaultClient, http.MethodPost, path+"/refresh", reader, newManagerTestCommand(account, 0), period, http.StatusForbidden)
 	initial, samePeriod := newManagerTestCommand(account, 0), newManagerTestCommand(account, 0)
 	managerRequest(t, http.DefaultClient, http.MethodPost, path+"/refresh", writer, initial, period, http.StatusAccepted)
@@ -95,8 +118,6 @@ func TestPlatformPipelineReport(t *testing.T) {
 		t.Fatalf("expected one job for two requests, got %d", work)
 	}
 
-	gateway := &pipelineReportTestGateway{}
-	observer := NewAccountObserver(jobs, gateway)
 	workerConfig := queue.DefaultConfig(1)
 	workerConfig.PollInterval = 10 * time.Millisecond
 	worker := queue.NewWorker(queue.NewStore(jobs), map[queue.Kind]queue.Handler{AccountRefreshJob: observer.RefreshJob}, workerConfig, prometheus.NewRegistry())
@@ -113,6 +134,17 @@ func TestPlatformPipelineReport(t *testing.T) {
 	if got := read(path + "?from=2026-10-01&to=2026-10-31"); got.State != "unknown" || got.Value != nil {
 		t.Fatalf("report leaked across periods: %+v", got)
 	}
+	saved := history()
+	if len(saved) != 1 || saved[0].From != "2026-11-01" || saved[0].Revision == uuid.Nil {
+		t.Fatalf("expected one saved revision: %+v", saved)
+	}
+	deleter := managerTestActor{subject: uuid.New(), version: 1, grants: []string{
+		"catalog.manage", "catalog.read", "clients.read", "clients.renew", pipelineReportDeleteGrant, "clients.write",
+		"configuration.manage", "feed.read", "identity.manage", "security.audit.read", "staff.manage", "stats.read",
+	}}
+	rawSaved, err := json.Marshal(saved[0])
+	mustManager(t, err)
+	managerRequest(t, http.DefaultClient, http.MethodPost, historyPath+"/delete", writer, newManagerTestCommand(account, 0), string(rawSaved), http.StatusForbidden)
 	gateway.paymentRequired.Store(true)
 	replacement := newManagerTestCommand(account, 0)
 	managerRequest(t, http.DefaultClient, http.MethodPost, path+"/refresh", writer, replacement, period, http.StatusAccepted)
@@ -122,4 +154,29 @@ func TestPlatformPipelineReport(t *testing.T) {
 		stale.Value == nil || stale.Value.Pipelines[0].Stages[0].ClosedSum != 550 {
 		t.Fatalf("failed refresh replaced full report: %+v", stale)
 	}
+	gateway.paymentRequired.Store(false)
+	refreshed := newManagerTestCommand(account, 0)
+	managerRequest(t, http.DefaultClient, http.MethodPost, path+"/refresh", writer, refreshed, period, http.StatusAccepted)
+	waitAccountOperation(t, ctx, http.DefaultClient, server.URL+managerPath+"operations/"+refreshed.id.String(), writer, "succeeded")
+	managerRequest(t, http.DefaultClient, http.MethodPost, historyPath+"/delete", deleter, newManagerTestCommand(account, 0), string(rawSaved), http.StatusConflict)
+	current := history()
+	if len(current) != 1 || current[0].Revision == saved[0].Revision {
+		t.Fatalf("expected exactly one new published revision: %+v", current)
+	}
+	rawCurrent, err := json.Marshal(current[0])
+	mustManager(t, err)
+	deleteCommand := newManagerTestCommand(account, 0)
+	for range 2 {
+		managerRequest(t, http.DefaultClient, http.MethodPost, historyPath+"/delete", deleter, deleteCommand, string(rawCurrent), http.StatusNoContent)
+	}
+	if got := read(path + query); got.State != "unknown" || len(history()) != 0 {
+		t.Fatalf("deleted period still visible: %+v", got)
+	}
+	var logs int
+	mustManager(t, owner.QueryRow(ctx, `SELECT count(*) FROM platform_manager.pipeline_report_deletions
+		WHERE account_id=$1 AND actor_id=$2 AND published_job_id=$3`, account, deleter.subject, current[0].Revision).Scan(&logs))
+	if logs != 1 {
+		t.Fatalf("expected one deletion audit entry, got %d", logs)
+	}
+
 }

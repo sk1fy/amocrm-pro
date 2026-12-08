@@ -49,11 +49,14 @@ func ParseManagerOptions(key, zone string) (*ManagerOptions, error) {
 	return &ManagerOptions{cursorKey: secret, zone: loc}, nil
 }
 
-func ManagerHandler(pool *pgxpool.Pool, options *ManagerOptions, accountGateway bool) http.Handler {
+func ManagerHandler(pool *pgxpool.Pool, options *ManagerOptions, accountGateway bool, observers ...*AccountObserver) http.Handler {
 	if options == nil {
 		return nil
 	}
 	api := managerHTTP{store: managerStore{pool: pool}, options: options, accountGateway: accountGateway}
+	if len(observers) != 0 && observers[0] != nil {
+		api.pipelineCatalog = newPipelineCatalogReader(observers[0])
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+managerPath+"installations", managerAuthorized("clients.read", false, api.list))
 	mux.HandleFunc("PUT "+managerPath+"installations/{id}/review", managerAuthorized("clients.write", true, api.review))
@@ -68,6 +71,9 @@ func ManagerHandler(pool *pgxpool.Pool, options *ManagerOptions, accountGateway 
 	mux.HandleFunc("POST "+managerPath+"accounts/{id}/refresh", managerAuthorized("clients.write", true, api.refreshAccount))
 	mux.HandleFunc("GET "+managerPath+"accounts/{id}/call-report", managerAuthorized("clients.read", false, api.callReport))
 	mux.HandleFunc("POST "+managerPath+"accounts/{id}/call-report/refresh", managerAuthorized("clients.write", true, api.refreshCallReport))
+	mux.HandleFunc("GET "+managerPath+"accounts/{id}/pipeline-reports", managerAuthorized("clients.read", false, api.savedPipelineReports))
+	mux.HandleFunc("GET "+managerPath+"accounts/{id}/pipeline-catalog", managerAuthorized("clients.read", false, api.readPipelineCatalog))
+	mux.HandleFunc("POST "+managerPath+"accounts/{id}/pipeline-reports/delete", managerAuthorized(pipelineReportDeleteGrant, true, api.deleteSavedPipelineReport))
 	mux.HandleFunc("GET "+managerPath+"accounts/{id}/pipeline-report", managerAuthorized("clients.read", false, api.pipelineReport))
 	mux.HandleFunc("POST "+managerPath+"accounts/{id}/pipeline-report/refresh", managerAuthorized("clients.write", true, api.refreshPipelineReport))
 	mux.HandleFunc("GET "+managerPath+"operations/{id}", managerAuthorized("clients.write", false, api.operation))
@@ -85,9 +91,10 @@ func ManagerHandler(pool *pgxpool.Pool, options *ManagerOptions, accountGateway 
 }
 
 type managerHTTP struct {
-	store          managerStore
-	options        *ManagerOptions
-	accountGateway bool
+	store           managerStore
+	options         *ManagerOptions
+	accountGateway  bool
+	pipelineCatalog *pipelineCatalogReader
 }
 
 type managerActor struct {
@@ -283,7 +290,7 @@ func decodeManagerEnvelope(headers []string, now time.Time) (managerEnvelope, er
 		"kind": &kind, "audience": &audience, "subject_id": &subject, "session_id": &session,
 		"grants": &grants, "grants_version": &env.Actor.GrantsVersion,
 	}); err != nil || kind != "employee" || audience != "managers" ||
-		env.Actor.GrantsVersion < 1 || env.Actor.GrantsVersion > wire.MaxPosition || len(grants) == 0 || len(grants) > 11 {
+		env.Actor.GrantsVersion < 1 || env.Actor.GrantsVersion > wire.MaxPosition || len(grants) == 0 {
 		return env, errManagerInput
 	}
 	if env.Actor.Subject, err = managerUUID(subject); err != nil {
@@ -295,7 +302,7 @@ func decodeManagerEnvelope(headers []string, now time.Time) (managerEnvelope, er
 	env.Actor.Grants = make(map[string]bool, len(grants))
 	for _, grant := range grants {
 		switch grant {
-		case "catalog.manage", "catalog.read", "clients.read", "clients.renew", "clients.write", "configuration.manage",
+		case "catalog.manage", "catalog.read", "clients.read", "clients.renew", pipelineReportDeleteGrant, "clients.write", "configuration.manage",
 			"feed.read", "identity.manage", "security.audit.read", "staff.manage", "stats.read":
 		default:
 			return env, errManagerInput

@@ -43,6 +43,30 @@ type pipelineLeadPage struct {
 
 func (p *pipelineLeadPage) NoContent() { p.empty = true }
 
+func (c *Client) ObservePipelineCatalog(ctx context.Context, installation uuid.UUID, account int64) (serviceapi.ObservedPipelineCatalog, error) {
+	pipelines, err := c.CRMReferencePipelines(ctx, installation, account)
+	if err != nil {
+		return serviceapi.ObservedPipelineCatalog{}, err
+	}
+	if len(pipelines) > 50 {
+		return serviceapi.ObservedPipelineCatalog{}, ErrIncompleteResponse
+	}
+	sort.SliceStable(pipelines, func(i, j int) bool { return pipelines[i].Sort < pipelines[j].Sort })
+	catalog := serviceapi.ObservedPipelineCatalog{Pipelines: make([]serviceapi.PipelineCatalogRow, 0, len(pipelines))}
+	for _, pipeline := range pipelines {
+		if len(pipeline.Statuses) > 100 {
+			return serviceapi.ObservedPipelineCatalog{}, ErrIncompleteResponse
+		}
+		sort.SliceStable(pipeline.Statuses, func(i, j int) bool { return pipeline.Statuses[i].Sort < pipeline.Statuses[j].Sort })
+		row := serviceapi.PipelineCatalogRow{ID: pipeline.ID, Name: pipeline.Name, Stages: make([]serviceapi.PipelineCatalogStage, 0, len(pipeline.Statuses))}
+		for _, stage := range pipeline.Statuses {
+			row.Stages = append(row.Stages, serviceapi.PipelineCatalogStage{ID: stage.ID, Name: stage.Name, Kind: stage.Kind})
+		}
+		catalog.Pipelines = append(catalog.Pipelines, row)
+	}
+	return catalog, nil
+}
+
 func (c *Client) ObservePipelineReport(ctx context.Context, installation uuid.UUID, account int64, domain string, period serviceapi.PipelinePeriod) (serviceapi.ObservedPipelineReport, error) {
 	report := serviceapi.ObservedPipelineReport{}
 	if !period.Valid() {

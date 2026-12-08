@@ -42,3 +42,21 @@ type ObservedPipelineReport struct {
 }
 
 func (ObservedPipelineReport) isAccountObservation() {}
+
+type PipelineCatalogStage struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Kind string `json:"kind"`
+}
+
+type PipelineCatalogRow struct {
+	ID     string                 `json:"id"`
+	Name   string                 `json:"name"`
+	Stages []PipelineCatalogStage `json:"stages"`
+}
+
+type ObservedPipelineCatalog struct {
+	Pipelines []PipelineCatalogRow `json:"pipelines"`
+}
+
+func (ObservedPipelineCatalog) isAccountObservation() {}
