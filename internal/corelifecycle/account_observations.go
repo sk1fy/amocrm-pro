@@ -27,7 +27,9 @@ func (s *AccountObservationService) ObserveAccount(ctx context.Context, scope se
 		(scope.ObservationOnly && (scope.Generation != 0 || scope.AuthorizationSequence != 0)) || (!scope.ObservationOnly && scope.Generation <= 0) || scope.Generation > wire.MaxPosition ||
 		scope.AuthorizationSequence < scope.Generation || scope.AuthorizationSequence > wire.MaxPosition ||
 		(component != serviceapi.AccountObservationIdentity && component != serviceapi.AccountObservationUsers &&
-			(scope.ObservationOnly || component != serviceapi.AccountObservationCalls && component != serviceapi.AccountObservationAmoMarket)) {
+			(scope.ObservationOnly || component != serviceapi.AccountObservationCalls && component != serviceapi.AccountObservationAmoMarket && component != serviceapi.AccountObservationPipelines)) ||
+		(component == serviceapi.AccountObservationPipelines && !scope.PipelinePeriod.Valid()) ||
+		(component != serviceapi.AccountObservationPipelines && scope.PipelinePeriod != (serviceapi.PipelinePeriod{})) {
 		return serviceapi.AccountObservation{}, serviceapi.Fail(serviceapi.InvalidArgument, "invalid account observation scope or component")
 	}
 	before, err := s.checkAuthority(ctx, scope)
@@ -65,6 +67,8 @@ func (s *AccountObservationService) ObserveAccount(ctx context.Context, scope se
 		} else {
 			result, providerErr = s.crm.ObserveAmoMarket(ctx, scope.Installation, scope.PublicWidgetCodes)
 		}
+	case serviceapi.AccountObservationPipelines:
+		result, providerErr = s.crm.ObservePipelineReport(ctx, scope.Installation, scope.Account, before.domain, scope.PipelinePeriod)
 	case serviceapi.AccountObservationCalls:
 		result, providerErr = s.crm.ObserveCallReport(ctx, scope.Installation, scope.Account, before.domain, observedAt)
 	}
@@ -81,17 +85,17 @@ func (s *AccountObservationService) ObserveAccount(ctx context.Context, scope se
 	if component == serviceapi.AccountObservationIdentity && errors.Is(providerErr, amocrm.ErrAccountIdentityPaymentRequired) {
 		return serviceapi.AccountObservation{ObservedAt: observedAt, Result: serviceapi.ObservedAccountPaymentRequired{}}, nil
 	}
-	if component == serviceapi.AccountObservationCalls && providerErr != nil {
+	if (component == serviceapi.AccountObservationCalls || component == serviceapi.AccountObservationPipelines) && providerErr != nil {
 		var upstream *amocrm.APIError
 		if errors.Is(providerErr, amocrm.ErrAccountIdentityPaymentRequired) ||
 			(errors.As(providerErr, &upstream) && upstream.Kind == amocrm.ErrorPayment) {
 			return serviceapi.AccountObservation{ObservedAt: observedAt, Result: serviceapi.ObservedAccountPaymentRequired{}}, nil
 		}
 		if errors.Is(providerErr, amocrm.ErrIncompleteResponse) || errors.Is(providerErr, amocrm.ErrResponseTooLarge) {
-			return serviceapi.AccountObservation{}, serviceapi.Fail(serviceapi.IncompleteResponse, "amoCRM call analytics incomplete")
+			return serviceapi.AccountObservation{}, serviceapi.Fail(serviceapi.IncompleteResponse, "amoCRM analytics incomplete")
 		}
 		if upstream != nil && (upstream.Kind == amocrm.ErrorUnauthorized || upstream.Kind == amocrm.ErrorForbidden) {
-			return serviceapi.AccountObservation{}, serviceapi.Fail(serviceapi.ReauthRequired, "amoCRM call analytics access denied")
+			return serviceapi.AccountObservation{}, serviceapi.Fail(serviceapi.ReauthRequired, "amoCRM analytics access denied")
 		}
 	}
 	if component == serviceapi.AccountObservationAmoMarket && providerErr != nil {

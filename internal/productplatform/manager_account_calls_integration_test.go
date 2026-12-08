@@ -236,8 +236,14 @@ func TestPlatformCallReport(t *testing.T) {
 	ordinary := newManagerTestCommand(account, 0)
 	managerRequest(t, http.DefaultClient, http.MethodPost, accountPath+"/refresh", writer,
 		ordinary, `{"components":["users"],"reason":"Ordinary refresh"}`, http.StatusAccepted)
-	for _, direction := range []string{"down", "up"} {
-		filename := filepath.Join("..", "..", "migrations-platform", "000035_account_call_report."+direction+".sql")
+	// Test the older rollback without leaving later refresh constraints downgraded.
+	for _, migration := range []string{
+		"000043_account_pipeline_reports.down.sql",
+		"000035_account_call_report.down.sql",
+		"000035_account_call_report.up.sql",
+		"000043_account_pipeline_reports.up.sql",
+	} {
+		filename := filepath.Join("..", "..", "migrations-platform", migration)
 		statement, err := os.ReadFile(filename)
 		mustManager(t, err)
 		_, err = owner.Exec(ctx, string(statement))

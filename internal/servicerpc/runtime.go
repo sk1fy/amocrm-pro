@@ -41,6 +41,16 @@ func rpcCallTimeout(method string) time.Duration {
 	return RPCTimeout
 }
 
+func rpcRequestTimeout(method string, request any) time.Duration {
+	if method == platformpb.CoreAccountObservations_ObserveAccount_FullMethodName {
+		if scope, ok := request.(*platformpb.ObserveAccountRequest); ok &&
+			scope.GetComponent() == platformpb.AccountObservationComponent_ACCOUNT_OBSERVATION_COMPONENT_PIPELINES {
+			return serviceapi.PipelineReportTimeout
+		}
+	}
+	return rpcCallTimeout(method)
+}
+
 type Endpoints struct {
 	BootstrapAccount            serviceapi.CoreBootstrap
 	PlatformInstallations       serviceapi.CoreInstallations
@@ -100,7 +110,7 @@ func NewServer(config *tls.Config, endpoints *Endpoints) *grpc.Server {
 		default:
 			return nil, status.Error(codes.ResourceExhausted, "service concurrency quota exceeded")
 		}
-		ctx, cancel := context.WithTimeout(corepolicy.WithCaller(ctx, identity), rpcCallTimeout(info.FullMethod))
+		ctx, cancel := context.WithTimeout(corepolicy.WithCaller(ctx, identity), rpcRequestTimeout(info.FullMethod, req))
 		defer cancel()
 		result, err = handler(ctx, req)
 		return result, toStatus(err)
@@ -246,7 +256,7 @@ func Dial(ctx context.Context, address string, config *tls.Config) (*Clients, er
 }
 func clientOptions(config *tls.Config) []grpc.DialOption {
 	return []grpc.DialOption{grpc.WithTransportCredentials(credentials.NewTLS(config)), grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(MaxMessageSize), grpc.MaxCallSendMsgSize(MaxMessageSize)), grpc.WithUnaryInterceptor(func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
-		ctx, cancel := context.WithTimeout(ctx, rpcCallTimeout(method))
+		ctx, cancel := context.WithTimeout(ctx, rpcRequestTimeout(method, req))
 		defer cancel()
 		return fromStatus(invokeTiming(ctx, method, req, reply, cc, invoker, opts...))
 	})}

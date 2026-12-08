@@ -23,6 +23,8 @@ func (s *platformAccountObservationsServer) ObserveAccount(ctx context.Context, 
 		component = serviceapi.AccountObservationUsers
 	case platformpb.AccountObservationComponent_ACCOUNT_OBSERVATION_COMPONENT_CALLS:
 		component = serviceapi.AccountObservationCalls
+	case platformpb.AccountObservationComponent_ACCOUNT_OBSERVATION_COMPONENT_PIPELINES:
+		component = serviceapi.AccountObservationPipelines
 	default:
 		return nil, serviceapi.Fail(serviceapi.InvalidArgument, "invalid account observation component")
 	}
@@ -43,6 +45,7 @@ func (s *platformAccountObservationsServer) observe(ctx context.Context, req *pl
 		return nil, serviceapi.Fail(serviceapi.InvalidArgument, "invalid account observation scope")
 	}
 	result, err := s.impl.ObserveAccount(ctx, serviceapi.AccountObservationScope{
+		PipelinePeriod:    serviceapi.PipelinePeriod{From: req.GetPeriodFrom(), To: req.GetPeriodTo()},
 		PublicWidgetCodes: publicCodes, IncludeMarketInstallations: includeMarketInstallations, ObservationOnly: req.GetObservationOnly(), Installation: installation, Integration: integration, Account: req.GetAmoAccountId(),
 		Generation: int64(req.GetGeneration()), AuthorizationSequence: int64(req.GetAuthorizationSequence()),
 	}, component)
@@ -71,6 +74,19 @@ func (s *platformAccountObservationsServer) observe(ctx context.Context, req *pl
 		response.Result = &platformpb.AccountObservation_AmoMarket{AmoMarket: &platformpb.AmoMarketObservation{
 			Active: observed.Active, MarketInstallationsChecked: true, ExcludedCodes: observed.Excluded, VisibilityChecked: true,
 		}}
+	case serviceapi.ObservedPipelineReport:
+		report := &platformpb.PipelineReport{TimeZone: observed.TimeZone}
+		for _, row := range observed.Pipelines {
+			pipe := &platformpb.PipelineReportRow{Id: row.ID, Name: row.Name}
+			for _, stage := range row.Stages {
+				pipe.Stages = append(pipe.Stages, &platformpb.PipelineReportStage{
+					Id: stage.ID, Name: stage.Name, Kind: stage.Kind, CreatedCount: stage.CreatedCount,
+					CreatedSum: stage.CreatedSum, ClosedCount: stage.ClosedCount, ClosedSum: stage.ClosedSum,
+				})
+			}
+			report.Pipelines = append(report.Pipelines, pipe)
+		}
+		response.Result = &platformpb.AccountObservation_PipelineReport{PipelineReport: report}
 	case serviceapi.ObservedAccountCallReport:
 		report := &platformpb.AccountCallReport{TimeZone: observed.TimeZone, Months: make([]*platformpb.AccountCallMonth, 0, len(observed.Months))}
 		for _, month := range observed.Months {

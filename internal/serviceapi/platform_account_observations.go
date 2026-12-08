@@ -15,9 +15,11 @@ const (
 	AccountObservationUsers
 	AccountObservationCalls
 	AccountObservationAmoMarket
+	AccountObservationPipelines
 )
 
 type AccountObservationScope struct {
+	PipelinePeriod             PipelinePeriod
 	PublicWidgetCodes          []string
 	IncludeMarketInstallations bool
 	ObservationOnly            bool
