@@ -238,10 +238,12 @@ func TestPlatformCallReport(t *testing.T) {
 		ordinary, `{"components":["users"],"reason":"Ordinary refresh"}`, http.StatusAccepted)
 	// Test the older rollback without leaving later refresh constraints downgraded.
 	for _, migration := range []string{
+		"000044_saved_pipeline_reports.down.sql",
 		"000043_account_pipeline_reports.down.sql",
 		"000035_account_call_report.down.sql",
 		"000035_account_call_report.up.sql",
 		"000043_account_pipeline_reports.up.sql",
+		"000044_saved_pipeline_reports.up.sql",
 	} {
 		filename := filepath.Join("..", "..", "migrations-platform", migration)
 		statement, err := os.ReadFile(filename)

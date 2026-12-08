@@ -27,7 +27,7 @@ func (s *AccountObservationService) ObserveAccount(ctx context.Context, scope se
 		(scope.ObservationOnly && (scope.Generation != 0 || scope.AuthorizationSequence != 0)) || (!scope.ObservationOnly && scope.Generation <= 0) || scope.Generation > wire.MaxPosition ||
 		scope.AuthorizationSequence < scope.Generation || scope.AuthorizationSequence > wire.MaxPosition ||
 		(component != serviceapi.AccountObservationIdentity && component != serviceapi.AccountObservationUsers &&
-			(scope.ObservationOnly || component != serviceapi.AccountObservationCalls && component != serviceapi.AccountObservationAmoMarket && component != serviceapi.AccountObservationPipelines)) ||
+			(scope.ObservationOnly || component != serviceapi.AccountObservationCalls && component != serviceapi.AccountObservationAmoMarket && component != serviceapi.AccountObservationPipelines && component != serviceapi.AccountObservationPipelineCatalog)) ||
 		(component == serviceapi.AccountObservationPipelines && !scope.PipelinePeriod.Valid()) ||
 		(component != serviceapi.AccountObservationPipelines && scope.PipelinePeriod != (serviceapi.PipelinePeriod{})) {
 		return serviceapi.AccountObservation{}, serviceapi.Fail(serviceapi.InvalidArgument, "invalid account observation scope or component")
@@ -67,6 +67,8 @@ func (s *AccountObservationService) ObserveAccount(ctx context.Context, scope se
 		} else {
 			result, providerErr = s.crm.ObserveAmoMarket(ctx, scope.Installation, scope.PublicWidgetCodes)
 		}
+	case serviceapi.AccountObservationPipelineCatalog:
+		result, providerErr = s.crm.ObservePipelineCatalog(ctx, scope.Installation, scope.Account)
 	case serviceapi.AccountObservationPipelines:
 		result, providerErr = s.crm.ObservePipelineReport(ctx, scope.Installation, scope.Account, before.domain, scope.PipelinePeriod)
 	case serviceapi.AccountObservationCalls:

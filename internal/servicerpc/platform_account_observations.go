@@ -25,6 +25,8 @@ func (s *platformAccountObservationsServer) ObserveAccount(ctx context.Context, 
 		component = serviceapi.AccountObservationCalls
 	case platformpb.AccountObservationComponent_ACCOUNT_OBSERVATION_COMPONENT_PIPELINES:
 		component = serviceapi.AccountObservationPipelines
+	case platformpb.AccountObservationComponent_ACCOUNT_OBSERVATION_COMPONENT_PIPELINE_CATALOG:
+		component = serviceapi.AccountObservationPipelineCatalog
 	default:
 		return nil, serviceapi.Fail(serviceapi.InvalidArgument, "invalid account observation component")
 	}
@@ -74,6 +76,16 @@ func (s *platformAccountObservationsServer) observe(ctx context.Context, req *pl
 		response.Result = &platformpb.AccountObservation_AmoMarket{AmoMarket: &platformpb.AmoMarketObservation{
 			Active: observed.Active, MarketInstallationsChecked: true, ExcludedCodes: observed.Excluded, VisibilityChecked: true,
 		}}
+	case serviceapi.ObservedPipelineCatalog:
+		catalog := &platformpb.PipelineCatalog{}
+		for _, row := range observed.Pipelines {
+			pipe := &platformpb.PipelineReportRow{Id: row.ID, Name: row.Name}
+			for _, stage := range row.Stages {
+				pipe.Stages = append(pipe.Stages, &platformpb.PipelineReportStage{Id: stage.ID, Name: stage.Name, Kind: stage.Kind})
+			}
+			catalog.Pipelines = append(catalog.Pipelines, pipe)
+		}
+		response.Result = &platformpb.AccountObservation_PipelineCatalog{PipelineCatalog: catalog}
 	case serviceapi.ObservedPipelineReport:
 		report := &platformpb.PipelineReport{TimeZone: observed.TimeZone}
 		for _, row := range observed.Pipelines {

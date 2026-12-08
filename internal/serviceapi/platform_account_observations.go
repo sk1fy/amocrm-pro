@@ -16,6 +16,7 @@ const (
 	AccountObservationCalls
 	AccountObservationAmoMarket
 	AccountObservationPipelines
+	AccountObservationPipelineCatalog
 )
 
 type AccountObservationScope struct {

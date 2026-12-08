@@ -80,11 +80,12 @@ func (Authorization) EnumDescriptor() ([]byte, []int) {
 type AccountObservationComponent int32
 
 const (
-	AccountObservationComponent_ACCOUNT_OBSERVATION_COMPONENT_UNSPECIFIED AccountObservationComponent = 0
-	AccountObservationComponent_ACCOUNT_OBSERVATION_COMPONENT_LICENSE     AccountObservationComponent = 1
-	AccountObservationComponent_ACCOUNT_OBSERVATION_COMPONENT_USERS       AccountObservationComponent = 2
-	AccountObservationComponent_ACCOUNT_OBSERVATION_COMPONENT_CALLS       AccountObservationComponent = 3
-	AccountObservationComponent_ACCOUNT_OBSERVATION_COMPONENT_PIPELINES   AccountObservationComponent = 4
+	AccountObservationComponent_ACCOUNT_OBSERVATION_COMPONENT_UNSPECIFIED      AccountObservationComponent = 0
+	AccountObservationComponent_ACCOUNT_OBSERVATION_COMPONENT_LICENSE          AccountObservationComponent = 1
+	AccountObservationComponent_ACCOUNT_OBSERVATION_COMPONENT_USERS            AccountObservationComponent = 2
+	AccountObservationComponent_ACCOUNT_OBSERVATION_COMPONENT_CALLS            AccountObservationComponent = 3
+	AccountObservationComponent_ACCOUNT_OBSERVATION_COMPONENT_PIPELINES        AccountObservationComponent = 4
+	AccountObservationComponent_ACCOUNT_OBSERVATION_COMPONENT_PIPELINE_CATALOG AccountObservationComponent = 5
 )
 
 // Enum value maps for AccountObservationComponent.
@@ -95,13 +96,15 @@ var (
 		2: "ACCOUNT_OBSERVATION_COMPONENT_USERS",
 		3: "ACCOUNT_OBSERVATION_COMPONENT_CALLS",
 		4: "ACCOUNT_OBSERVATION_COMPONENT_PIPELINES",
+		5: "ACCOUNT_OBSERVATION_COMPONENT_PIPELINE_CATALOG",
 	}
 	AccountObservationComponent_value = map[string]int32{
-		"ACCOUNT_OBSERVATION_COMPONENT_UNSPECIFIED": 0,
-		"ACCOUNT_OBSERVATION_COMPONENT_LICENSE":     1,
-		"ACCOUNT_OBSERVATION_COMPONENT_USERS":       2,
-		"ACCOUNT_OBSERVATION_COMPONENT_CALLS":       3,
-		"ACCOUNT_OBSERVATION_COMPONENT_PIPELINES":   4,
+		"ACCOUNT_OBSERVATION_COMPONENT_UNSPECIFIED":      0,
+		"ACCOUNT_OBSERVATION_COMPONENT_LICENSE":          1,
+		"ACCOUNT_OBSERVATION_COMPONENT_USERS":            2,
+		"ACCOUNT_OBSERVATION_COMPONENT_CALLS":            3,
+		"ACCOUNT_OBSERVATION_COMPONENT_PIPELINES":        4,
+		"ACCOUNT_OBSERVATION_COMPONENT_PIPELINE_CATALOG": 5,
 	}
 )
 
@@ -540,6 +543,7 @@ type AccountObservation struct {
 	//	*AccountObservation_CallReport
 	//	*AccountObservation_AmoMarket
 	//	*AccountObservation_PipelineReport
+	//	*AccountObservation_PipelineCatalog
 	Result        isAccountObservation_Result `protobuf_oneof:"result"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -643,6 +647,15 @@ func (x *AccountObservation) GetPipelineReport() *PipelineReport {
 	return nil
 }
 
+func (x *AccountObservation) GetPipelineCatalog() *PipelineCatalog {
+	if x != nil {
+		if x, ok := x.Result.(*AccountObservation_PipelineCatalog); ok {
+			return x.PipelineCatalog
+		}
+	}
+	return nil
+}
+
 type isAccountObservation_Result interface {
 	isAccountObservation_Result()
 }
@@ -671,6 +684,10 @@ type AccountObservation_PipelineReport struct {
 	PipelineReport *PipelineReport `protobuf:"bytes,7,opt,name=pipeline_report,json=pipelineReport,proto3,oneof"`
 }
 
+type AccountObservation_PipelineCatalog struct {
+	PipelineCatalog *PipelineCatalog `protobuf:"bytes,8,opt,name=pipeline_catalog,json=pipelineCatalog,proto3,oneof"`
+}
+
 func (*AccountObservation_Identity) isAccountObservation_Result() {}
 
 func (*AccountObservation_Roster) isAccountObservation_Result() {}
@@ -682,6 +699,8 @@ func (*AccountObservation_CallReport) isAccountObservation_Result() {}
 func (*AccountObservation_AmoMarket) isAccountObservation_Result() {}
 
 func (*AccountObservation_PipelineReport) isAccountObservation_Result() {}
+
+func (*AccountObservation_PipelineCatalog) isAccountObservation_Result() {}
 
 // The authorized account identity endpoint replied with HTTP 402.
 type AccountPaymentRequired struct {
@@ -720,6 +739,50 @@ func (*AccountPaymentRequired) Descriptor() ([]byte, []int) {
 	return file_api_proto_platform_v1_proto_rawDescGZIP(), []int{6}
 }
 
+type PipelineCatalog struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Pipelines     []*PipelineReportRow   `protobuf:"bytes,1,rep,name=pipelines,proto3" json:"pipelines,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PipelineCatalog) Reset() {
+	*x = PipelineCatalog{}
+	mi := &file_api_proto_platform_v1_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PipelineCatalog) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PipelineCatalog) ProtoMessage() {}
+
+func (x *PipelineCatalog) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_platform_v1_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PipelineCatalog.ProtoReflect.Descriptor instead.
+func (*PipelineCatalog) Descriptor() ([]byte, []int) {
+	return file_api_proto_platform_v1_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *PipelineCatalog) GetPipelines() []*PipelineReportRow {
+	if x != nil {
+		return x.Pipelines
+	}
+	return nil
+}
+
 type PipelineReport struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	TimeZone      string                 `protobuf:"bytes,1,opt,name=time_zone,json=timeZone,proto3" json:"time_zone,omitempty"`
@@ -730,7 +793,7 @@ type PipelineReport struct {
 
 func (x *PipelineReport) Reset() {
 	*x = PipelineReport{}
-	mi := &file_api_proto_platform_v1_proto_msgTypes[7]
+	mi := &file_api_proto_platform_v1_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -742,7 +805,7 @@ func (x *PipelineReport) String() string {
 func (*PipelineReport) ProtoMessage() {}
 
 func (x *PipelineReport) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_platform_v1_proto_msgTypes[7]
+	mi := &file_api_proto_platform_v1_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -755,7 +818,7 @@ func (x *PipelineReport) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PipelineReport.ProtoReflect.Descriptor instead.
 func (*PipelineReport) Descriptor() ([]byte, []int) {
-	return file_api_proto_platform_v1_proto_rawDescGZIP(), []int{7}
+	return file_api_proto_platform_v1_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *PipelineReport) GetTimeZone() string {
@@ -783,7 +846,7 @@ type PipelineReportRow struct {
 
 func (x *PipelineReportRow) Reset() {
 	*x = PipelineReportRow{}
-	mi := &file_api_proto_platform_v1_proto_msgTypes[8]
+	mi := &file_api_proto_platform_v1_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -795,7 +858,7 @@ func (x *PipelineReportRow) String() string {
 func (*PipelineReportRow) ProtoMessage() {}
 
 func (x *PipelineReportRow) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_platform_v1_proto_msgTypes[8]
+	mi := &file_api_proto_platform_v1_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -808,7 +871,7 @@ func (x *PipelineReportRow) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PipelineReportRow.ProtoReflect.Descriptor instead.
 func (*PipelineReportRow) Descriptor() ([]byte, []int) {
-	return file_api_proto_platform_v1_proto_rawDescGZIP(), []int{8}
+	return file_api_proto_platform_v1_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *PipelineReportRow) GetId() string {
@@ -847,7 +910,7 @@ type PipelineReportStage struct {
 
 func (x *PipelineReportStage) Reset() {
 	*x = PipelineReportStage{}
-	mi := &file_api_proto_platform_v1_proto_msgTypes[9]
+	mi := &file_api_proto_platform_v1_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -859,7 +922,7 @@ func (x *PipelineReportStage) String() string {
 func (*PipelineReportStage) ProtoMessage() {}
 
 func (x *PipelineReportStage) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_platform_v1_proto_msgTypes[9]
+	mi := &file_api_proto_platform_v1_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -872,7 +935,7 @@ func (x *PipelineReportStage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PipelineReportStage.ProtoReflect.Descriptor instead.
 func (*PipelineReportStage) Descriptor() ([]byte, []int) {
-	return file_api_proto_platform_v1_proto_rawDescGZIP(), []int{9}
+	return file_api_proto_platform_v1_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *PipelineReportStage) GetId() string {
@@ -934,7 +997,7 @@ type AccountCallReport struct {
 
 func (x *AccountCallReport) Reset() {
 	*x = AccountCallReport{}
-	mi := &file_api_proto_platform_v1_proto_msgTypes[10]
+	mi := &file_api_proto_platform_v1_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -946,7 +1009,7 @@ func (x *AccountCallReport) String() string {
 func (*AccountCallReport) ProtoMessage() {}
 
 func (x *AccountCallReport) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_platform_v1_proto_msgTypes[10]
+	mi := &file_api_proto_platform_v1_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -959,7 +1022,7 @@ func (x *AccountCallReport) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AccountCallReport.ProtoReflect.Descriptor instead.
 func (*AccountCallReport) Descriptor() ([]byte, []int) {
-	return file_api_proto_platform_v1_proto_rawDescGZIP(), []int{10}
+	return file_api_proto_platform_v1_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *AccountCallReport) GetTimeZone() string {
@@ -988,7 +1051,7 @@ type AccountCallMonth struct {
 
 func (x *AccountCallMonth) Reset() {
 	*x = AccountCallMonth{}
-	mi := &file_api_proto_platform_v1_proto_msgTypes[11]
+	mi := &file_api_proto_platform_v1_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1000,7 +1063,7 @@ func (x *AccountCallMonth) String() string {
 func (*AccountCallMonth) ProtoMessage() {}
 
 func (x *AccountCallMonth) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_platform_v1_proto_msgTypes[11]
+	mi := &file_api_proto_platform_v1_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1013,7 +1076,7 @@ func (x *AccountCallMonth) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AccountCallMonth.ProtoReflect.Descriptor instead.
 func (*AccountCallMonth) Descriptor() ([]byte, []int) {
-	return file_api_proto_platform_v1_proto_rawDescGZIP(), []int{11}
+	return file_api_proto_platform_v1_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *AccountCallMonth) GetFrom() string {
@@ -1056,7 +1119,7 @@ type AccountIdentity struct {
 
 func (x *AccountIdentity) Reset() {
 	*x = AccountIdentity{}
-	mi := &file_api_proto_platform_v1_proto_msgTypes[12]
+	mi := &file_api_proto_platform_v1_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1068,7 +1131,7 @@ func (x *AccountIdentity) String() string {
 func (*AccountIdentity) ProtoMessage() {}
 
 func (x *AccountIdentity) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_platform_v1_proto_msgTypes[12]
+	mi := &file_api_proto_platform_v1_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1081,7 +1144,7 @@ func (x *AccountIdentity) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AccountIdentity.ProtoReflect.Descriptor instead.
 func (*AccountIdentity) Descriptor() ([]byte, []int) {
-	return file_api_proto_platform_v1_proto_rawDescGZIP(), []int{12}
+	return file_api_proto_platform_v1_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *AccountIdentity) GetCurrentDomain() string {
@@ -1121,7 +1184,7 @@ type CRMUserRoster struct {
 
 func (x *CRMUserRoster) Reset() {
 	*x = CRMUserRoster{}
-	mi := &file_api_proto_platform_v1_proto_msgTypes[13]
+	mi := &file_api_proto_platform_v1_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1133,7 +1196,7 @@ func (x *CRMUserRoster) String() string {
 func (*CRMUserRoster) ProtoMessage() {}
 
 func (x *CRMUserRoster) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_platform_v1_proto_msgTypes[13]
+	mi := &file_api_proto_platform_v1_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1146,7 +1209,7 @@ func (x *CRMUserRoster) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CRMUserRoster.ProtoReflect.Descriptor instead.
 func (*CRMUserRoster) Descriptor() ([]byte, []int) {
-	return file_api_proto_platform_v1_proto_rawDescGZIP(), []int{13}
+	return file_api_proto_platform_v1_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *CRMUserRoster) GetUsers() []*ObservedCRMUser {
@@ -1168,7 +1231,7 @@ type ObservedCRMUser struct {
 
 func (x *ObservedCRMUser) Reset() {
 	*x = ObservedCRMUser{}
-	mi := &file_api_proto_platform_v1_proto_msgTypes[14]
+	mi := &file_api_proto_platform_v1_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1180,7 +1243,7 @@ func (x *ObservedCRMUser) String() string {
 func (*ObservedCRMUser) ProtoMessage() {}
 
 func (x *ObservedCRMUser) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_platform_v1_proto_msgTypes[14]
+	mi := &file_api_proto_platform_v1_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1193,7 +1256,7 @@ func (x *ObservedCRMUser) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ObservedCRMUser.ProtoReflect.Descriptor instead.
 func (*ObservedCRMUser) Descriptor() ([]byte, []int) {
-	return file_api_proto_platform_v1_proto_rawDescGZIP(), []int{14}
+	return file_api_proto_platform_v1_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *ObservedCRMUser) GetId() int64 {
@@ -1234,7 +1297,7 @@ type AccountDirectoryRequest struct {
 
 func (x *AccountDirectoryRequest) Reset() {
 	*x = AccountDirectoryRequest{}
-	mi := &file_api_proto_platform_v1_proto_msgTypes[15]
+	mi := &file_api_proto_platform_v1_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1246,7 +1309,7 @@ func (x *AccountDirectoryRequest) String() string {
 func (*AccountDirectoryRequest) ProtoMessage() {}
 
 func (x *AccountDirectoryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_platform_v1_proto_msgTypes[15]
+	mi := &file_api_proto_platform_v1_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1259,7 +1322,7 @@ func (x *AccountDirectoryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AccountDirectoryRequest.ProtoReflect.Descriptor instead.
 func (*AccountDirectoryRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_platform_v1_proto_rawDescGZIP(), []int{15}
+	return file_api_proto_platform_v1_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *AccountDirectoryRequest) GetAmoAccountId() int64 {
@@ -1292,7 +1355,7 @@ type AccountDirectoryEntry struct {
 
 func (x *AccountDirectoryEntry) Reset() {
 	*x = AccountDirectoryEntry{}
-	mi := &file_api_proto_platform_v1_proto_msgTypes[16]
+	mi := &file_api_proto_platform_v1_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1304,7 +1367,7 @@ func (x *AccountDirectoryEntry) String() string {
 func (*AccountDirectoryEntry) ProtoMessage() {}
 
 func (x *AccountDirectoryEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_platform_v1_proto_msgTypes[16]
+	mi := &file_api_proto_platform_v1_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1317,7 +1380,7 @@ func (x *AccountDirectoryEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AccountDirectoryEntry.ProtoReflect.Descriptor instead.
 func (*AccountDirectoryEntry) Descriptor() ([]byte, []int) {
-	return file_api_proto_platform_v1_proto_rawDescGZIP(), []int{16}
+	return file_api_proto_platform_v1_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *AccountDirectoryEntry) GetInstallationId() string {
@@ -1386,7 +1449,7 @@ type AccountDirectoryPage struct {
 
 func (x *AccountDirectoryPage) Reset() {
 	*x = AccountDirectoryPage{}
-	mi := &file_api_proto_platform_v1_proto_msgTypes[17]
+	mi := &file_api_proto_platform_v1_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1398,7 +1461,7 @@ func (x *AccountDirectoryPage) String() string {
 func (*AccountDirectoryPage) ProtoMessage() {}
 
 func (x *AccountDirectoryPage) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_platform_v1_proto_msgTypes[17]
+	mi := &file_api_proto_platform_v1_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1411,7 +1474,7 @@ func (x *AccountDirectoryPage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AccountDirectoryPage.ProtoReflect.Descriptor instead.
 func (*AccountDirectoryPage) Descriptor() ([]byte, []int) {
-	return file_api_proto_platform_v1_proto_rawDescGZIP(), []int{17}
+	return file_api_proto_platform_v1_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *AccountDirectoryPage) GetEntries() []*AccountDirectoryEntry {
@@ -1476,7 +1539,7 @@ const file_api_proto_platform_v1_proto_rawDesc = "" +
 	"\x12visibility_checked\x18\x04 \x01(\bR\x11visibilityChecked\x1a9\n" +
 	"\vActiveEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\bR\x05value:\x028\x01\"\x98\x04\n" +
+	"\x05value\x18\x02 \x01(\bR\x05value:\x028\x01\"\xea\x04\n" +
 	"\x12AccountObservation\x12;\n" +
 	"\vobserved_at\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
 	"observedAt\x12A\n" +
@@ -1487,9 +1550,12 @@ const file_api_proto_platform_v1_proto_rawDesc = "" +
 	"callReport\x12I\n" +
 	"\n" +
 	"amo_market\x18\x06 \x01(\v2(.amocrm.platform.v1.AmoMarketObservationH\x00R\tamoMarket\x12M\n" +
-	"\x0fpipeline_report\x18\a \x01(\v2\".amocrm.platform.v1.PipelineReportH\x00R\x0epipelineReportB\b\n" +
+	"\x0fpipeline_report\x18\a \x01(\v2\".amocrm.platform.v1.PipelineReportH\x00R\x0epipelineReport\x12P\n" +
+	"\x10pipeline_catalog\x18\b \x01(\v2#.amocrm.platform.v1.PipelineCatalogH\x00R\x0fpipelineCatalogB\b\n" +
 	"\x06result\"\x18\n" +
-	"\x16AccountPaymentRequired\"r\n" +
+	"\x16AccountPaymentRequired\"V\n" +
+	"\x0fPipelineCatalog\x12C\n" +
+	"\tpipelines\x18\x01 \x03(\v2%.amocrm.platform.v1.PipelineReportRowR\tpipelines\"r\n" +
 	"\x0ePipelineReport\x12\x1b\n" +
 	"\ttime_zone\x18\x01 \x01(\tR\btimeZone\x12C\n" +
 	"\tpipelines\x18\x02 \x03(\v2%.amocrm.platform.v1.PipelineReportRowR\tpipelines\"x\n" +
@@ -1556,13 +1622,14 @@ const file_api_proto_platform_v1_proto_rawDesc = "" +
 	"\x18AUTHORIZATION_AUTHORIZED\x10\x01\x12!\n" +
 	"\x1dAUTHORIZATION_REAUTH_REQUIRED\x10\x02\x12\x1a\n" +
 	"\x16AUTHORIZATION_DISABLED\x10\x03\x12\x19\n" +
-	"\x15AUTHORIZATION_UNKNOWN\x10\x04*\xf6\x01\n" +
+	"\x15AUTHORIZATION_UNKNOWN\x10\x04*\xaa\x02\n" +
 	"\x1bAccountObservationComponent\x12-\n" +
 	")ACCOUNT_OBSERVATION_COMPONENT_UNSPECIFIED\x10\x00\x12)\n" +
 	"%ACCOUNT_OBSERVATION_COMPONENT_LICENSE\x10\x01\x12'\n" +
 	"#ACCOUNT_OBSERVATION_COMPONENT_USERS\x10\x02\x12'\n" +
 	"#ACCOUNT_OBSERVATION_COMPONENT_CALLS\x10\x03\x12+\n" +
-	"'ACCOUNT_OBSERVATION_COMPONENT_PIPELINES\x10\x042t\n" +
+	"'ACCOUNT_OBSERVATION_COMPONENT_PIPELINES\x10\x04\x122\n" +
+	".ACCOUNT_OBSERVATION_COMPONENT_PIPELINE_CATALOG\x10\x052t\n" +
 	"\x11CoreInstallations\x12_\n" +
 	"\vGetSnapshot\x12&.amocrm.platform.v1.GetSnapshotRequest\x1a(.amocrm.platform.v1.InstallationSnapshot2\xe7\x01\n" +
 	"\x17CoreAccountObservations\x12c\n" +
@@ -1584,7 +1651,7 @@ func file_api_proto_platform_v1_proto_rawDescGZIP() []byte {
 }
 
 var file_api_proto_platform_v1_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_api_proto_platform_v1_proto_msgTypes = make([]protoimpl.MessageInfo, 20)
+var file_api_proto_platform_v1_proto_msgTypes = make([]protoimpl.MessageInfo, 21)
 var file_api_proto_platform_v1_proto_goTypes = []any{
 	(Authorization)(0),               // 0: amocrm.platform.v1.Authorization
 	(AccountObservationComponent)(0), // 1: amocrm.platform.v1.AccountObservationComponent
@@ -1595,53 +1662,56 @@ var file_api_proto_platform_v1_proto_goTypes = []any{
 	(*AmoMarketObservation)(nil),     // 6: amocrm.platform.v1.AmoMarketObservation
 	(*AccountObservation)(nil),       // 7: amocrm.platform.v1.AccountObservation
 	(*AccountPaymentRequired)(nil),   // 8: amocrm.platform.v1.AccountPaymentRequired
-	(*PipelineReport)(nil),           // 9: amocrm.platform.v1.PipelineReport
-	(*PipelineReportRow)(nil),        // 10: amocrm.platform.v1.PipelineReportRow
-	(*PipelineReportStage)(nil),      // 11: amocrm.platform.v1.PipelineReportStage
-	(*AccountCallReport)(nil),        // 12: amocrm.platform.v1.AccountCallReport
-	(*AccountCallMonth)(nil),         // 13: amocrm.platform.v1.AccountCallMonth
-	(*AccountIdentity)(nil),          // 14: amocrm.platform.v1.AccountIdentity
-	(*CRMUserRoster)(nil),            // 15: amocrm.platform.v1.CRMUserRoster
-	(*ObservedCRMUser)(nil),          // 16: amocrm.platform.v1.ObservedCRMUser
-	(*AccountDirectoryRequest)(nil),  // 17: amocrm.platform.v1.AccountDirectoryRequest
-	(*AccountDirectoryEntry)(nil),    // 18: amocrm.platform.v1.AccountDirectoryEntry
-	(*AccountDirectoryPage)(nil),     // 19: amocrm.platform.v1.AccountDirectoryPage
-	nil,                              // 20: amocrm.platform.v1.AmoMarketObservation.ActiveEntry
-	nil,                              // 21: amocrm.platform.v1.AccountIdentity.WidgetVersionsEntry
-	(*timestamppb.Timestamp)(nil),    // 22: google.protobuf.Timestamp
+	(*PipelineCatalog)(nil),          // 9: amocrm.platform.v1.PipelineCatalog
+	(*PipelineReport)(nil),           // 10: amocrm.platform.v1.PipelineReport
+	(*PipelineReportRow)(nil),        // 11: amocrm.platform.v1.PipelineReportRow
+	(*PipelineReportStage)(nil),      // 12: amocrm.platform.v1.PipelineReportStage
+	(*AccountCallReport)(nil),        // 13: amocrm.platform.v1.AccountCallReport
+	(*AccountCallMonth)(nil),         // 14: amocrm.platform.v1.AccountCallMonth
+	(*AccountIdentity)(nil),          // 15: amocrm.platform.v1.AccountIdentity
+	(*CRMUserRoster)(nil),            // 16: amocrm.platform.v1.CRMUserRoster
+	(*ObservedCRMUser)(nil),          // 17: amocrm.platform.v1.ObservedCRMUser
+	(*AccountDirectoryRequest)(nil),  // 18: amocrm.platform.v1.AccountDirectoryRequest
+	(*AccountDirectoryEntry)(nil),    // 19: amocrm.platform.v1.AccountDirectoryEntry
+	(*AccountDirectoryPage)(nil),     // 20: amocrm.platform.v1.AccountDirectoryPage
+	nil,                              // 21: amocrm.platform.v1.AmoMarketObservation.ActiveEntry
+	nil,                              // 22: amocrm.platform.v1.AccountIdentity.WidgetVersionsEntry
+	(*timestamppb.Timestamp)(nil),    // 23: google.protobuf.Timestamp
 }
 var file_api_proto_platform_v1_proto_depIdxs = []int32{
 	0,  // 0: amocrm.platform.v1.InstallationSnapshot.authorization:type_name -> amocrm.platform.v1.Authorization
 	1,  // 1: amocrm.platform.v1.ObserveAccountRequest.component:type_name -> amocrm.platform.v1.AccountObservationComponent
 	4,  // 2: amocrm.platform.v1.ObserveAmoMarketRequest.scope:type_name -> amocrm.platform.v1.ObserveAccountRequest
-	20, // 3: amocrm.platform.v1.AmoMarketObservation.active:type_name -> amocrm.platform.v1.AmoMarketObservation.ActiveEntry
-	22, // 4: amocrm.platform.v1.AccountObservation.observed_at:type_name -> google.protobuf.Timestamp
-	14, // 5: amocrm.platform.v1.AccountObservation.identity:type_name -> amocrm.platform.v1.AccountIdentity
-	15, // 6: amocrm.platform.v1.AccountObservation.roster:type_name -> amocrm.platform.v1.CRMUserRoster
+	21, // 3: amocrm.platform.v1.AmoMarketObservation.active:type_name -> amocrm.platform.v1.AmoMarketObservation.ActiveEntry
+	23, // 4: amocrm.platform.v1.AccountObservation.observed_at:type_name -> google.protobuf.Timestamp
+	15, // 5: amocrm.platform.v1.AccountObservation.identity:type_name -> amocrm.platform.v1.AccountIdentity
+	16, // 6: amocrm.platform.v1.AccountObservation.roster:type_name -> amocrm.platform.v1.CRMUserRoster
 	8,  // 7: amocrm.platform.v1.AccountObservation.payment_required:type_name -> amocrm.platform.v1.AccountPaymentRequired
-	12, // 8: amocrm.platform.v1.AccountObservation.call_report:type_name -> amocrm.platform.v1.AccountCallReport
+	13, // 8: amocrm.platform.v1.AccountObservation.call_report:type_name -> amocrm.platform.v1.AccountCallReport
 	6,  // 9: amocrm.platform.v1.AccountObservation.amo_market:type_name -> amocrm.platform.v1.AmoMarketObservation
-	9,  // 10: amocrm.platform.v1.AccountObservation.pipeline_report:type_name -> amocrm.platform.v1.PipelineReport
-	10, // 11: amocrm.platform.v1.PipelineReport.pipelines:type_name -> amocrm.platform.v1.PipelineReportRow
-	11, // 12: amocrm.platform.v1.PipelineReportRow.stages:type_name -> amocrm.platform.v1.PipelineReportStage
-	13, // 13: amocrm.platform.v1.AccountCallReport.months:type_name -> amocrm.platform.v1.AccountCallMonth
-	21, // 14: amocrm.platform.v1.AccountIdentity.widget_versions:type_name -> amocrm.platform.v1.AccountIdentity.WidgetVersionsEntry
-	16, // 15: amocrm.platform.v1.CRMUserRoster.users:type_name -> amocrm.platform.v1.ObservedCRMUser
-	22, // 16: amocrm.platform.v1.AccountDirectoryEntry.registered_at:type_name -> google.protobuf.Timestamp
-	18, // 17: amocrm.platform.v1.AccountDirectoryPage.entries:type_name -> amocrm.platform.v1.AccountDirectoryEntry
-	2,  // 18: amocrm.platform.v1.CoreInstallations.GetSnapshot:input_type -> amocrm.platform.v1.GetSnapshotRequest
-	4,  // 19: amocrm.platform.v1.CoreAccountObservations.ObserveAccount:input_type -> amocrm.platform.v1.ObserveAccountRequest
-	5,  // 20: amocrm.platform.v1.CoreAccountObservations.ObserveAmoMarket:input_type -> amocrm.platform.v1.ObserveAmoMarketRequest
-	17, // 21: amocrm.platform.v1.CoreAccountDirectory.ListInstallations:input_type -> amocrm.platform.v1.AccountDirectoryRequest
-	3,  // 22: amocrm.platform.v1.CoreInstallations.GetSnapshot:output_type -> amocrm.platform.v1.InstallationSnapshot
-	7,  // 23: amocrm.platform.v1.CoreAccountObservations.ObserveAccount:output_type -> amocrm.platform.v1.AccountObservation
-	7,  // 24: amocrm.platform.v1.CoreAccountObservations.ObserveAmoMarket:output_type -> amocrm.platform.v1.AccountObservation
-	19, // 25: amocrm.platform.v1.CoreAccountDirectory.ListInstallations:output_type -> amocrm.platform.v1.AccountDirectoryPage
-	22, // [22:26] is the sub-list for method output_type
-	18, // [18:22] is the sub-list for method input_type
-	18, // [18:18] is the sub-list for extension type_name
-	18, // [18:18] is the sub-list for extension extendee
-	0,  // [0:18] is the sub-list for field type_name
+	10, // 10: amocrm.platform.v1.AccountObservation.pipeline_report:type_name -> amocrm.platform.v1.PipelineReport
+	9,  // 11: amocrm.platform.v1.AccountObservation.pipeline_catalog:type_name -> amocrm.platform.v1.PipelineCatalog
+	11, // 12: amocrm.platform.v1.PipelineCatalog.pipelines:type_name -> amocrm.platform.v1.PipelineReportRow
+	11, // 13: amocrm.platform.v1.PipelineReport.pipelines:type_name -> amocrm.platform.v1.PipelineReportRow
+	12, // 14: amocrm.platform.v1.PipelineReportRow.stages:type_name -> amocrm.platform.v1.PipelineReportStage
+	14, // 15: amocrm.platform.v1.AccountCallReport.months:type_name -> amocrm.platform.v1.AccountCallMonth
+	22, // 16: amocrm.platform.v1.AccountIdentity.widget_versions:type_name -> amocrm.platform.v1.AccountIdentity.WidgetVersionsEntry
+	17, // 17: amocrm.platform.v1.CRMUserRoster.users:type_name -> amocrm.platform.v1.ObservedCRMUser
+	23, // 18: amocrm.platform.v1.AccountDirectoryEntry.registered_at:type_name -> google.protobuf.Timestamp
+	19, // 19: amocrm.platform.v1.AccountDirectoryPage.entries:type_name -> amocrm.platform.v1.AccountDirectoryEntry
+	2,  // 20: amocrm.platform.v1.CoreInstallations.GetSnapshot:input_type -> amocrm.platform.v1.GetSnapshotRequest
+	4,  // 21: amocrm.platform.v1.CoreAccountObservations.ObserveAccount:input_type -> amocrm.platform.v1.ObserveAccountRequest
+	5,  // 22: amocrm.platform.v1.CoreAccountObservations.ObserveAmoMarket:input_type -> amocrm.platform.v1.ObserveAmoMarketRequest
+	18, // 23: amocrm.platform.v1.CoreAccountDirectory.ListInstallations:input_type -> amocrm.platform.v1.AccountDirectoryRequest
+	3,  // 24: amocrm.platform.v1.CoreInstallations.GetSnapshot:output_type -> amocrm.platform.v1.InstallationSnapshot
+	7,  // 25: amocrm.platform.v1.CoreAccountObservations.ObserveAccount:output_type -> amocrm.platform.v1.AccountObservation
+	7,  // 26: amocrm.platform.v1.CoreAccountObservations.ObserveAmoMarket:output_type -> amocrm.platform.v1.AccountObservation
+	20, // 27: amocrm.platform.v1.CoreAccountDirectory.ListInstallations:output_type -> amocrm.platform.v1.AccountDirectoryPage
+	24, // [24:28] is the sub-list for method output_type
+	20, // [20:24] is the sub-list for method input_type
+	20, // [20:20] is the sub-list for extension type_name
+	20, // [20:20] is the sub-list for extension extendee
+	0,  // [0:20] is the sub-list for field type_name
 }
 
 func init() { file_api_proto_platform_v1_proto_init() }
@@ -1657,16 +1727,17 @@ func file_api_proto_platform_v1_proto_init() {
 		(*AccountObservation_CallReport)(nil),
 		(*AccountObservation_AmoMarket)(nil),
 		(*AccountObservation_PipelineReport)(nil),
+		(*AccountObservation_PipelineCatalog)(nil),
 	}
-	file_api_proto_platform_v1_proto_msgTypes[11].OneofWrappers = []any{}
 	file_api_proto_platform_v1_proto_msgTypes[12].OneofWrappers = []any{}
+	file_api_proto_platform_v1_proto_msgTypes[13].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_proto_platform_v1_proto_rawDesc), len(file_api_proto_platform_v1_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   20,
+			NumMessages:   21,
 			NumExtensions: 0,
 			NumServices:   3,
 		},

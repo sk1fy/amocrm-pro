@@ -200,7 +200,7 @@ func run() error {
 	}
 	management := productplatform.HealthHandler(checkAccess, readinessTimeout)
 	management.Handle("GET /metrics", promhttp.HandlerFor(registry, promhttp.HandlerOpts{}))
-	private := newServer(cfg.private, productplatform.PrivateHandler(productplatform.LifecycleHandler(lifecycle), productplatform.ManagerHandler(jobs, cfg.manager, accountObserver != nil)))
+	private := newServer(cfg.private, productplatform.PrivateHandler(productplatform.LifecycleHandler(lifecycle), productplatform.ManagerHandler(jobs, cfg.manager, accountObserver != nil, accountObserver)))
 	private.TLSConfig = tlsConfig
 
 	return serve(ctx, runWorker,
