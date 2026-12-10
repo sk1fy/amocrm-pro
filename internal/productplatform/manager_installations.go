@@ -42,6 +42,7 @@ type installationReview struct {
 type managerInstallation struct {
 	TrialExtensionDays          int                  `json:"trial_extension_days,omitempty"`
 	WidgetVersion               *string              `json:"widget_version,omitempty"`
+	InstallerEmail              *string              `json:"installer_email,omitempty"`
 	InstalledBy                 *string              `json:"installed_by,omitempty"`
 	ID                          uuid.UUID            `json:"id"`
 	Account                     uuid.UUID            `json:"account_id"`
@@ -117,11 +118,12 @@ const installationColumns = `inst.id,inst.account_id,amo_account_id,product_id,p
 	i.current_domain,COALESCE(p.display_name,i.display_name),p.classification,i.time_zone,
 	w.amo_user_id,w.name,w.phone,w.email,w.role,
 	d.status,d.deal_id,d.deal_host,d.reason,d.retry_version,j.status,j.available_at,d.title IS NULL,t.numeric_value,t.observed_at,
-	(SELECT ep.installed_by::text FROM platform_lifecycle.episodes ep WHERE ep.id=inst.id),versions.widget_version,(SELECT trial_extension_days FROM platform_lifecycle.products WHERE id=inst.product_id)`
+	ep.installed_by::text,ep.installer_email,versions.widget_version,(SELECT trial_extension_days FROM platform_lifecycle.products WHERE id=inst.product_id)`
 
 const installationFrom = ` FROM platform_manager.installation_directory inst ` + installationProfileJoins
 
 const installationProfileJoins = `
+	LEFT JOIN (SELECT id,installed_by,installer_email FROM platform_lifecycle.episodes) ep ON ep.id=inst.id
 	LEFT JOIN platform_manager.installation_widget_versions versions USING(installation_id,generation)
 	LEFT JOIN platform_manager.subscription_terms USING(account_id,product_id)
 	LEFT JOIN platform_manager.account_identities i USING(account_id)
@@ -165,7 +167,7 @@ func scanManagerInstallation(row pgx.Row, now time.Time, requireKnownTariff bool
 		&item.Lifecycle, &item.Authorization, &item.Review.By, &item.Review.At, &access.until, &access.source,
 		&access.version, &item.Version, &access.packageUntil, &item.AccountDomain, &item.AccountName, &item.AccountClass, &item.AccountZone,
 		&userID, &name, &phone, &email, &role, &dealState, &dealID, &dealHost, &dealReason, &dealVersion, &jobState, &nextRun,
-		&unreserved, &tariffID, &tariffObservedAt, &item.InstalledBy, &item.WidgetVersion, &item.TrialExtensionDays)
+		&unreserved, &tariffID, &tariffObservedAt, &item.InstalledBy, &item.InstallerEmail, &item.WidgetVersion, &item.TrialExtensionDays)
 	if err != nil {
 		return item, err
 	}

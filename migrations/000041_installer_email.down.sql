@@ -1,0 +1,1 @@
+DROP TABLE platform_installer_email_sync;

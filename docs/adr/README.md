@@ -82,3 +82,4 @@ scope belongs in GitHub Issues.
 - [0067. Номера страниц в снимках кабинета менеджеров](0067-manager-snapshot-page-numbers.md).
 
 - [0068. Статистика сделок за период в кабинете менеджеров](0068-manager-pipeline-report.md).
+- [0069. Email установщика виджета](0069-installation-installer-email.md).

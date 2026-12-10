@@ -18,6 +18,9 @@ func LifecycleHandler(store *LifecycleStore) http.Handler {
 		case wire.CatalogPath:
 			store.catalog(w, r)
 			return
+		case wire.InstallerEmailPath:
+			store.installerEmail(w, r)
+			return
 		case wire.ActivationPath:
 			store.activation(w, r)
 			return

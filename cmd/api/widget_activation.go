@@ -20,7 +20,7 @@ const widgetActivationPath = "/api/v1/widget/activation"
 
 func requiresActivationName(product string) bool {
 	switch product {
-	case "rkrs_compact_fields", "rkrs_client_avatar", "rkrs_advanced_fields":
+	case "rkrs_compact_fields", "rkrs_client_avatar", "rkrs_dynamic_fields", "rkrs_advanced_fields":
 		return true
 	default:
 		return false

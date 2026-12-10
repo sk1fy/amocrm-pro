@@ -74,6 +74,32 @@ paths:
               - {$ref: '#/components/schemas/CoreAuthorizationEvent'}
       description: Подтверждает запись в inbox. Идентичная повторная доставка получает тот же receipt. Другой payload для event_id или другой
         event_id для той же позиции в потоке получает 409.
+  /internal/platform/v1/installer-email:
+    post:
+      operationId: storeInstallerEmail
+      security: [{coreService: []}]
+      description: Сохраняет email для подтверждённого установщика эпизода.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [installation_id, integration_id, amo_account_id, generation, amo_user_id, email]
+              properties:
+                installation_id: {type: string, format: uuid}
+                integration_id: {type: string, format: uuid}
+                amo_account_id: {type: integer, format: int64, minimum: 1}
+                generation: {type: integer, format: int64, minimum: 1, maximum: 9007199254740991}
+                amo_user_id: {type: integer, format: int64, minimum: 1}
+                email: {type: string, maxLength: 320}
+      responses:
+        '204': {description: Email сохранён или уже известен для этого эпизода.}
+        '400': {$ref: '#/components/responses/Error400'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '404': {$ref: '#/components/responses/Error404'}
+        '503': {$ref: '#/components/responses/Error503'}
   /api/v1/widget/activation:
     get:
       operationId: getWidgetActivation
@@ -2618,6 +2644,7 @@ components:
         kind: {type: string, enum: [install, reinstall, observed]}
         widget_version: {type: string, minLength: 1, maxLength: 64}
         installed_by: {type: string, pattern: "^[1-9][0-9]*$"}
+        installer_email: {type: string, maxLength: 320}
         installed_at: {type: string, format: date-time}
         removed_at: {type: [string, 'null'], format: date-time}
         last_lifecycle_event: {type: string, enum: [installed, reinstalled, reauthorized, uninstalled, unknown]}

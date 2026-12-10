@@ -15,6 +15,24 @@ type ActivationProfile struct {
 	Role  string `json:"role,omitempty"`
 }
 
+func (c *Client) InstallerEmail(ctx context.Context, installation uuid.UUID, userID int64) (string, error) {
+	if userID <= 0 {
+		return "", ErrIncompleteResponse
+	}
+	var user struct {
+		ID    int64  `json:"id"`
+		Email string `json:"email"`
+	}
+	path := "/api/v4/users/" + strconv.FormatInt(userID, 10)
+	if err := c.DoJSON(ctx, installation, http.MethodGet, path, nil, &user); err != nil {
+		return "", err
+	}
+	if user.ID != userID {
+		return "", ErrIncompleteResponse
+	}
+	return strings.TrimSpace(user.Email), nil
+}
+
 func (c *Client) WidgetActivationProfile(ctx context.Context, installation uuid.UUID, userID int64, includeRole bool) (ActivationProfile, error) {
 	var user struct {
 		ID     int64  `json:"id"`
