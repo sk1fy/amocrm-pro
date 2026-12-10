@@ -28,10 +28,11 @@ const (
 var ErrOverloaded = errors.New("amoCRM outgoing budget queue is full")
 
 type APIError struct {
-	Kind       ErrorKind
-	StatusCode int
-	Retryable  bool
-	RetryAfter time.Duration
+	Kind                ErrorKind
+	StatusCode          int
+	Retryable           bool
+	RetryAfter          time.Duration
+	InvalidRefreshToken bool
 }
 
 func (e *APIError) Error() string {

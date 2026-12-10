@@ -2,9 +2,6 @@ package taskcontrol
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"net/http"
 	"strconv"
@@ -22,18 +19,6 @@ type Lifecycle struct {
 	Store *Store
 	Keys  *cryptox.KeyRing
 	CRM   LifecycleCRM
-}
-
-// The documented signature has no event time or generation. It is only a hint
-// to check CURRENT credentials, never authority to uninstall a later generation.
-func validDisconnectSignature(client, account, signature string, secret []byte) bool {
-	got, err := hex.DecodeString(signature)
-	if err != nil || len(got) != sha256.Size {
-		return false
-	}
-	m := hmac.New(sha256.New, secret)
-	m.Write([]byte(client + "|" + account))
-	return hmac.Equal(got, m.Sum(nil))
 }
 
 func (h *Lifecycle) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -75,7 +60,7 @@ func (h *Lifecycle) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer clear(secret)
-	if !validDisconnectSignature(client.String(), strconv.FormatInt(account, 10), q.Get("signature"), secret) {
+	if !amocrm.ValidDisconnectSignature(client.String(), strconv.FormatInt(account, 10), q.Get("signature"), secret) {
 		w.WriteHeader(403)
 		return
 	}

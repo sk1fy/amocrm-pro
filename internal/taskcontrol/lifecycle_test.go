@@ -34,7 +34,7 @@ func TestDisconnectSignature(t *testing.T) {
 	m := hmac.New(sha256.New, []byte("secret"))
 	m.Write([]byte("client|123"))
 	sig := hex.EncodeToString(m.Sum(nil))
-	if !validDisconnectSignature("client", "123", sig, []byte("secret")) || validDisconnectSignature("client", "124", sig, []byte("secret")) || validDisconnectSignature("client", "123", sig, []byte("other")) {
+	if !amocrm.ValidDisconnectSignature("client", "123", sig, []byte("secret")) || amocrm.ValidDisconnectSignature("client", "124", sig, []byte("secret")) || amocrm.ValidDisconnectSignature("client", "123", sig, []byte("other")) {
 		t.Fatal("signature scope")
 	}
 }

@@ -228,6 +228,7 @@ func run() error {
 		}))
 	router.Method(apicontract.OAuthStart.Method, apicontract.OAuthStart.Path, oauthLimiter.Middleware(http.HandlerFunc(oauthHandler.Start)))
 	router.Method(apicontract.OAuthCallback.Method, apicontract.OAuthCallback.Path, oauthLimiter.Middleware(http.HandlerFunc(oauthHandler.Callback)))
+	router.Method(apicontract.OAuthDisconnect.Method, apicontract.OAuthDisconnect.Path, oauthLimiter.Middleware(oauthflow.NewDisconnectHandler(oauthStore)))
 	router.Method(apicontract.WebhookReceive.Method, apicontract.WebhookReceive.Path, http.HandlerFunc(webhookHandler.Receive))
 	widgetCORSMiddleware := widgetcors.Middleware(widgetcors.NewPostgresAuthorizer(pool))
 	widgetRoute := func(consume bool, handler http.Handler) http.Handler {

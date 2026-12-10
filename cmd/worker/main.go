@@ -149,6 +149,7 @@ func run() error {
 		"webhook.reconcile":     reconcileHandler,
 		widgetapi.PingJobType:   widgetapi.PingJobHandler(widgetExecutionStore),
 	}
+	handlers[oauthflow.DisconnectJobType] = oauthflow.NewDisconnectJobHandler(oauthflow.NewStore(pool, keyRing), oauthGateway)
 	observers := map[string]jobs.FailureObserver{
 		"webhook.parse":         webhook.JobFailureObserver(webhookStore),
 		"webhook.process_event": webhook.JobFailureObserver(webhookStore),

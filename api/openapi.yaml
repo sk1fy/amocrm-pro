@@ -210,6 +210,40 @@ paths:
           $ref: '#/components/responses/OAuthRateLimited'
         '502':
           $ref: '#/components/responses/OAuthUnavailable'
+  /oauth/amocrm/disconnect:
+    get:
+      tags: [OAuth]
+      operationId: receiveAmoCRMDisconnect
+      summary: Accept a signed amoCRM disconnect notification for Compact Fields or Client Avatar.
+      description: |
+        A signed notification queues verification of the current OAuth grant.
+        Core records a removal only after amoCRM confirms denial of the grant.
+        The query string must not be logged.
+      parameters:
+        - $ref: '#/components/parameters/RequestID'
+        - name: client_uuid
+          in: query
+          required: true
+          schema: {type: string, format: uuid}
+        - name: account_id
+          in: query
+          required: true
+          schema: {type: string, pattern: '^[1-9][0-9]{0,18}$'}
+        - name: signature
+          in: query
+          required: true
+          schema: {type: string, pattern: '^[0-9a-fA-F]{64}$'}
+      responses:
+        '202':
+          description: Queued for verification or already processed.
+        '400':
+          description: Invalid or missing parameters.
+        '403':
+          description: Unknown installation or invalid signature.
+        '429':
+          $ref: '#/components/responses/OAuthRateLimited'
+        '503':
+          description: The notification could not be accepted.
   /hooks/amocrm/v1/{webhookKey}:
     post:
       tags: [Webhook]
