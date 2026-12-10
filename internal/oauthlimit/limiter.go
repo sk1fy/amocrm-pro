@@ -264,6 +264,10 @@ func requestIdentity(r *http.Request) string {
 }
 
 func identityForSource(r *http.Request, source string) string {
+	if strings.HasSuffix(r.URL.Path, "/disconnect") {
+		query := r.URL.Query()
+		return "d\x00" + source + "\x00" + clip(query.Get("client_uuid"), maxHashedCode) + "\x00" + clip(query.Get("account_id"), 19)
+	}
 	if strings.HasSuffix(r.URL.Path, "/callback") {
 		query := r.URL.Query()
 		if query.Get("state") == "" && query.Has("from_widget") {

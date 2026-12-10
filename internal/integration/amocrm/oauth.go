@@ -110,7 +110,7 @@ func (c *OAuthClient) GetAccount(ctx context.Context, accountDomain, accessToken
 	return account, nil
 }
 
-func (c *OAuthClient) requestToken(ctx context.Context, accountDomain string, payload any) (OAuthToken, error) {
+func (c *OAuthClient) requestToken(ctx context.Context, accountDomain string, payload map[string]string) (OAuthToken, error) {
 	baseURL, err := c.resolveAccount(accountDomain)
 	if err != nil {
 		return OAuthToken{}, err
@@ -133,8 +133,18 @@ func (c *OAuthClient) requestToken(ctx context.Context, accountDomain string, pa
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, maxOAuthResponseBody))
-		return OAuthToken{}, classifyResponse(response.StatusCode, response.Header, time.Now())
+		apiErr := classifyResponse(response.StatusCode, response.Header, time.Now())
+		if payload["grant_type"] == "refresh_token" && apiErr.Kind == ErrorValidation {
+			var problem struct {
+				Code string `json:"error"`
+			}
+			if decodeLimitedJSON(response.Body, maxOAuthResponseBody, &problem) == nil {
+				apiErr.InvalidRefreshToken = problem.Code == "invalid_grant"
+			}
+		} else {
+			_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, maxOAuthResponseBody))
+		}
+		return OAuthToken{}, apiErr
 	}
 
 	var token OAuthToken

@@ -13,6 +13,7 @@ var (
 	Metrics                       = Route{Method: http.MethodGet, Path: "/metrics"}
 	CompanyCabinetActivation      = Route{Method: http.MethodGet, Path: "/api/v1/company-cabinet/activation"}
 	OAuthStart                    = Route{Method: http.MethodGet, Path: "/oauth/amocrm/start"}
+	OAuthDisconnect               = Route{Method: http.MethodGet, Path: "/oauth/amocrm/disconnect"}
 	OAuthCallback                 = Route{Method: http.MethodGet, Path: "/oauth/amocrm/callback"}
 	WebhookReceive                = Route{Method: http.MethodPost, Path: "/hooks/amocrm/v1/{webhookKey}"}
 	DistributionBootstrap         = Route{Method: http.MethodGet, Path: "/api/v1/widget/distribution/bootstrap"}
@@ -62,6 +63,7 @@ var (
 		CompanyCabinetActivation,
 		OAuthStart,
 		OAuthCallback,
+		OAuthDisconnect,
 		WebhookReceive,
 		WidgetConnection,
 		WidgetBootstrap,

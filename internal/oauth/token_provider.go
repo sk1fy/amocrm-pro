@@ -21,6 +21,7 @@ type TokenProvider struct {
 	refreshAhead     time.Duration
 	uninstallID      uuid.UUID
 	uninstallAttempt uuid.UUID
+	disconnectProbe  bool
 	leaseTTL         time.Duration
 	leasePoll        time.Duration
 	mu               sync.Mutex
@@ -70,6 +71,10 @@ func NewUninstallTokenProvider(pool *pgxpool.Pool, cipher Cipher, gateway OAuthG
 }
 
 func (p *TokenProvider) load(ctx context.Context, q credentialQuerier, id uuid.UUID, lock bool) (credential, error) {
+	if p.disconnectProbe {
+		return loadCredentialFiltered(ctx, q, id, lock, ` AND installation.status IN ('active','reauth_required','disabled')
+			AND integration.status='active'`)
+	}
 	if p.uninstallID == uuid.Nil {
 		return loadCredential(ctx, q, id, lock)
 	}
@@ -496,7 +501,7 @@ func (p *TokenProvider) rejectClaim(id, lease uuid.UUID, version int64) error {
 	if err != nil {
 		return err
 	}
-	if tag.RowsAffected() == 1 && installation.Status != "disabled" && installation.Status != "uninstalled" {
+	if tag.RowsAffected() == 1 && !p.disconnectProbe && installation.Status != "disabled" && installation.Status != "uninstalled" {
 		if _, err := tx.Exec(ctx, `UPDATE installations SET status='reauth_required',updated_at=now() WHERE id=$1`, id); err != nil {
 			return err
 		}
