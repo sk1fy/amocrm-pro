@@ -2,7 +2,16 @@ package productplatform_test
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
 	"errors"
+	"log/slog"
+	"net/http"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
 	"github.com/google/uuid"
 	"github.com/sk1fy/amocrm-pro/internal/corelifecycle"
 	"github.com/sk1fy/amocrm-pro/internal/jobs"
@@ -13,9 +22,6 @@ import (
 	"github.com/sk1fy/amocrm-pro/internal/productplatform/storage"
 	"github.com/sk1fy/amocrm-pro/internal/testkit"
 	"github.com/sk1fy/amocrm-pro/internal/widgetauth"
-	"os"
-	"path/filepath"
-	"testing"
 )
 
 func TestCatalogInstallationBeforeActivation(t *testing.T) {
@@ -55,7 +61,10 @@ func TestCatalogInstallationBeforeActivation(t *testing.T) {
 	require(t, journal.SyncCatalog(ctx, client, nil))
 	assertCount(t, ctx, owner, 1, "SELECT count(*) FROM platform_lifecycle.core_integrations WHERE id=$1 AND active", integration.ID)
 	product := uuid.New()
-	_, err = owner.Exec(ctx, "INSERT INTO platform_lifecycle.products(id,code,display_name,line) VALUES($1,$2,'Test','FREE')", product, "test-"+product.String())
+	_, err = owner.Exec(ctx, "INSERT INTO platform_lifecycle.products(id,code,display_name,line) VALUES($1,$2,'Test','FREE')", product, "rkrs_dynamic_fields")
+	defer func() {
+		_, _ = owner.Exec(context.Background(), "UPDATE platform_lifecycle.products SET code=$2 WHERE id=$1", product, "test-"+product.String())
+	}()
 	require(t, err)
 	_, err = owner.Exec(ctx, "INSERT INTO platform_lifecycle.product_trial_revisions(product_id,version,rule) VALUES($1,1,'none')", product)
 	require(t, err)
@@ -69,6 +78,8 @@ func TestCatalogInstallationBeforeActivation(t *testing.T) {
 	require(t, err)
 	assertCount(t, ctx, core, 765, "SELECT installed_by FROM installations WHERE id=$1", old.ID)
 	assertCount(t, ctx, core, 432, "SELECT installed_by FROM installations WHERE id=$1", current.ID)
+	emailSync, err := corelifecycle.NewInstallerEmailSync(journal, testInstallerProfiles{old.ID: 765, current.ID: 432}, server, filepath.Join(certs, "core"))
+	require(t, err)
 	for _, installation := range []oauth.InstallationResult{old, current} {
 		sequence := 1
 		if installation.ID == old.ID {
@@ -85,6 +96,50 @@ func TestCatalogInstallationBeforeActivation(t *testing.T) {
 			_, err = delivery(ctx, job)
 			require(t, err)
 		}
+	}
+	syncCtx, stopSync := context.WithCancel(ctx)
+	syncDone := make(chan struct{})
+	go func() {
+		defer close(syncDone)
+		emailSync.Run(syncCtx, slog.New(slog.DiscardHandler))
+	}()
+	defer func() { stopSync(); <-syncDone }()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var delivered int
+		require(t, core.QueryRow(ctx, `SELECT count(*) FROM platform_installer_email_sync WHERE delivered AND installation_id IN ($1,$2)`, old.ID, current.ID).Scan(&delivered))
+		if delivered == 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("worker delivered %d installer emails, want 2", delivered)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	stopSync()
+	send := func(input wire.InstallerEmail, want int) {
+		body, err := json.Marshal(input)
+		require(t, err)
+		resp, err := httpClient(t, certs, "core").Post(server+wire.InstallerEmailPath, "application/json", bytes.NewReader(body))
+		require(t, err)
+		defer resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Fatalf("installer-email status %d, want %d", resp.StatusCode, want)
+		}
+	}
+	input := wire.InstallerEmail{Installation: old.ID, Integration: integration.ID, Account: old.AccountID, Generation: 1, User: 999, Email: "different@example.invalid"}
+	send(input, http.StatusNotFound)
+	input.User = 765
+	input.Generation = 2
+	send(input, http.StatusNotFound)
+	input.Generation = 1
+	send(input, http.StatusNoContent)
+	for _, installation := range []oauth.InstallationResult{old, current} {
+		sequence := 1
+		if installation.ID == old.ID {
+			sequence = 2
+		}
+		assertCount(t, ctx, owner, 1, `SELECT count(*) FROM platform_lifecycle.episodes WHERE installation_id=$1 AND installer_email='installer@example.invalid'`, installation.ID)
 		assertCount(t, ctx, owner, 1, "SELECT count(*) FROM platform_manager.installation_directory WHERE installation_id=$1 AND reviewed_at IS NULL", installation.ID)
 		p := widgetauth.Principal{IntegrationID: integration.ID, InstallationID: installation.ID, AccountID: installation.AccountID}
 		ok, err := journal.CanUseWidget(ctx, p, client, activate)
@@ -148,4 +203,13 @@ func TestCatalogInstallationBeforeActivation(t *testing.T) {
 		require(t, err)
 	})
 
+}
+
+type testInstallerProfiles map[uuid.UUID]int64
+
+func (p testInstallerProfiles) InstallerEmail(_ context.Context, id uuid.UUID, user int64) (string, error) {
+	if p[id] != user {
+		return "", errors.New("unexpected installer profile lookup")
+	}
+	return "installer@example.invalid", nil
 }

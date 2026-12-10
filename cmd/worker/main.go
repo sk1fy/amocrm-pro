@@ -189,6 +189,11 @@ func run() error {
 			return err
 		}
 		go corelifecycle.NewStore(pool).RunCatalogSync(ctx, catalog, logger)
+		installerEmail, err := corelifecycle.NewInstallerEmailSync(corelifecycle.NewStore(pool), amocrmAPI, origin, os.Getenv("PLATFORM_CORE_IDENTITY_DIR"))
+		if err != nil {
+			return err
+		}
+		go installerEmail.Run(ctx, logger)
 	}
 
 	adminExecutor := admincommand.NewWorkerExecutor(pool, amocrmAPI, keyRing, oauthGateway)
