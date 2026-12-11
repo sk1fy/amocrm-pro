@@ -127,7 +127,7 @@ const accountLicenseJSON = `jsonb_strip_nulls(jsonb_build_object(
 
 const accountListJSON = accountSummaryJSON + ` || ` + accountLicenseJSON + ` || jsonb_strip_nulls(jsonb_build_object(
     'time_zone',i.time_zone,'widget_tariffs',to_jsonb(COALESCE(tariffs.items,ARRAY[]::text[])),
-    'data_group',status.data_group,'renewal_channel',status.renewal_channel))`
+    'data_group',status.data_group,'renewal_channel',renewal.channel))`
 
 const accountStatusJoin = `
     CROSS JOIN LATERAL (
@@ -138,12 +138,15 @@ const accountStatusJoin = `
                  AND EXISTS (SELECT FROM platform_manager.account_read_sources m WHERE m.account_id=a.account_id)
                 THEN 'receiving'
             ELSE 'no_data'
-        END AS data_group,
-        CASE p.classification
-            WHEN 'Свободный клиент' THEN 'direct'
-            WHEN 'Клиент партнёра' THEN 'partner'
-        END AS renewal_channel
+        END AS data_group
     ) status`
+
+const lastLicenseRenewal = `(SELECT h.renewal_channel FROM platform_manager.account_license_history h
+    WHERE h.account_id=a.account_id AND h.source='amoSTART' AND h.license_until>h.previous_until
+    ORDER BY h.recorded_at DESC,h.id DESC LIMIT 1)`
+
+const accountRenewalJoin = `
+    CROSS JOIN LATERAL (SELECT NULLIF(` + lastLicenseRenewal + `,'unknown') AS channel) renewal`
 
 const accountTariffsJoin = `
     LEFT JOIN LATERAL (
@@ -229,12 +232,13 @@ func (s managerStore) accountSnapshot(ctx context.Context, actor managerActor, f
 	if err != nil {
 		return page, accountSeek{}, err
 	}
-	snapshotQueryHash := queryHash
+	// Expire snapshots that stored the former classification-based renewal data.
+	snapshotKey := append([]byte("license-history-v1\x00"), queryHash[:]...)
 	if page.ActivationPhone != nil {
-		// Bind only the stored snapshot to the resolved contact. The public
-		// query hash and signed cursor depend on the episode ID, not its phone.
-		snapshotQueryHash = sha256.Sum256(append(queryHash[:], []byte(*page.ActivationPhone)...))
+		// Bind only the stored snapshot to the resolved contact.
+		snapshotKey = append(snapshotKey, (*page.ActivationPhone)...)
 	}
+	snapshotQueryHash := sha256.Sum256(snapshotKey)
 	if after.Snapshot != uuid.Nil {
 		return continueAccounts(ctx, tx, actor, f, after, page, snapshotQueryHash)
 	}
@@ -338,7 +342,7 @@ func saveAccountSnapshot(ctx context.Context, tx pgx.Tx, id uuid.UUID, actor man
 }
 
 const accountListJoins = `
-	FROM platform_manager.visible_accounts a ` + accountObservationJoins + accountStatusJoin + accountTariffsJoin + accountLicenseTermsJoins
+	FROM platform_manager.visible_accounts a ` + accountObservationJoins + accountStatusJoin + accountRenewalJoin + accountTariffsJoin + accountLicenseTermsJoins
 
 const accountListWhere = `
 	WHERE ($1='' OR strpos(a.amo_account_id::text,$1)>0 OR strpos(lower(COALESCE(p.display_name,i.display_name)),lower($1))>0
@@ -353,7 +357,7 @@ const accountListWhere = `
 	  AND ($6::integer IS NULL OR u.active_count<=$6)
       AND ($7='' OR status.data_group=$7 OR license_group.segment=$7)
       AND ($8='' OR $8=ANY(tariffs.items))
-      AND ($9='' OR status.renewal_channel=$9)
+      AND ($9='' OR renewal.channel=$9)
       AND (NULLIF($10::text,'')::date IS NULL OR license_terms.ends_on>=NULLIF($10::text,'')::date)
       AND (NULLIF($11::text,'')::date IS NULL OR license_terms.ends_on<=NULLIF($11::text,'')::date)`
 
@@ -419,9 +423,7 @@ func readAccountDetailWithReauthorization(ctx context.Context, db accountScopeRe
             'crm_users_summary',`+rosterSummaryObservation+`,
             'amostart',jsonb_strip_nulls(jsonb_build_object(`+amoStartObservationFields+`,'value',l.observed_at)),
             'license_history_count',(SELECT count(*) FROM platform_manager.account_license_history h WHERE h.account_id=a.account_id),
-            'license_renewal_channel',COALESCE((SELECT h.renewal_channel FROM platform_manager.account_license_history h
-                WHERE h.account_id=a.account_id AND h.source='amoSTART' AND h.license_until>h.previous_until
-                ORDER BY h.recorded_at DESC,h.id DESC LIMIT 1),'unknown'),
+            'license_renewal_channel',COALESCE(`+lastLicenseRenewal+`,'unknown'),
             'capabilities',$2::jsonb)
 			|| jsonb_strip_nulls(jsonb_build_object('identity_observed_at',i.observed_at,
                 'technical_tariff',(SELECT t.numeric_value=$3 FROM platform_manager.account_tariff_fields t
