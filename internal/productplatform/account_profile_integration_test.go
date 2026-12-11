@@ -65,10 +65,19 @@ func TestPlatformAccountProfileAcrossReplicas(t *testing.T) {
 	observedAt := time.Date(2026, time.October, 1, 9, 0, 0, 0, time.UTC)
 	_, err = owner.Exec(ctx, `
 		INSERT INTO platform_manager.account_identities(account_id,current_domain,display_name,observed_at)
-		VALUES($1,'profile.amocrm.ru','Observed account',$2)`, account, observedAt)
+		VALUES($1,'profile.amocrm.ru','Observed &quot;account&quot; &amp; Co',$2)`, account, observedAt)
 	mustManager(t, err)
+	const observedName = `Observed "account" & Co`
+	displayName := func(body []byte) string {
+		t.Helper()
+		var account struct {
+			DisplayName string `json:"display_name"`
+		}
+		mustManager(t, json.Unmarshal(body, &account))
+		return account.DisplayName
+	}
 	start := managerRequest(t, manager, http.MethodGet, first.private+accountPath, writer, managerTestCommand{}, "", http.StatusOK)
-	if start.etag != `"1"` || !bytes.Contains(start.body, []byte(`"display_name":"Observed account"`)) ||
+	if start.etag != `"1"` || displayName(start.body) != observedName ||
 		!bytes.Contains(start.body, []byte(`"classification":"Свободный клиент"`)) {
 		t.Fatalf("initial profile did not reflect the observed account: %s", start.body)
 	}
@@ -78,6 +87,22 @@ func TestPlatformAccountProfileAcrossReplicas(t *testing.T) {
 	mustManager(t, json.Unmarshal(start.body, &observation))
 	if !observation.IdentityObservedAt.Equal(observedAt) {
 		t.Fatalf("identity observation time = %s; want %s", observation.IdentityObservedAt, observedAt)
+	}
+
+	query := "?q=" + url.QueryEscape(`"account"`)
+	nameLookup := managerRequest(t, manager, http.MethodGet, first.private+managerPath+"accounts"+query,
+		writer, managerTestCommand{}, "", http.StatusOK)
+	if page := managerJSON[accountPage](t, nameLookup.body); len(page.Items) != 1 || displayName(page.Items[0]) != observedName {
+		t.Fatalf("account lookup did not match its displayed name: %s", nameLookup.body)
+	}
+	installations := managerList(t, manager, first.private, writer, query)
+	if len(installations.Items) == 0 {
+		t.Fatal("installation lookup did not match the displayed account name")
+	}
+	for _, item := range installations.Items {
+		if item.Account != account || item.AccountName == nil || *item.AccountName != observedName {
+			t.Fatalf("installation did not use the observed account name: %+v", item)
+		}
 	}
 
 	cmd := newManagerTestCommand(account, 1)
@@ -127,7 +152,7 @@ func TestPlatformAccountProfileAcrossReplicas(t *testing.T) {
 	clear := newManagerTestCommand(account, 2)
 	cleared := managerRequest(t, manager, http.MethodPatch, first.private+profilePath, writer, clear,
 		`{"display_name":null,"note":null,"reason":"clear optional fields"}`, http.StatusOK)
-	if cleared.etag != `"3"` || !bytes.Contains(cleared.body, []byte(`"display_name":"Observed account"`)) ||
+	if cleared.etag != `"3"` || displayName(cleared.body) != observedName ||
 		!bytes.Contains(cleared.body, []byte(`"note":null`)) || !bytes.Contains(cleared.body, []byte(`"classification":"Свободный клиент"`)) {
 		t.Fatalf("explicit null or omitted fields were not preserved: %s", cleared.body)
 	}
