@@ -1,6 +1,6 @@
 module github.com/sk1fy/amocrm-pro
 
-go 1.26.11
+go 1.26.12
 
 require (
 	github.com/getkin/kin-openapi v0.141.0
