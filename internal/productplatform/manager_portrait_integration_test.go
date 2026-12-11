@@ -45,6 +45,8 @@ func TestPlatformPortraitAcrossReplicas(t *testing.T) {
 	var accountA, accountB uuid.UUID
 	mustManager(t, owner.QueryRow(ctx, `SELECT account_id FROM platform_manager.visible_accounts WHERE amo_account_id=2542`).Scan(&accountA))
 	mustManager(t, owner.QueryRow(ctx, `SELECT account_id FROM platform_manager.visible_accounts WHERE amo_account_id=9007199254740993`).Scan(&accountB))
+	_, err = owner.Exec(ctx, `UPDATE platform_manager.account_profiles SET classification=NULL WHERE account_id IN ($1,$2)`, accountA, accountB)
+	mustManager(t, err)
 	portraitA := managerPath + "accounts/" + accountA.String() + "/portrait"
 	portraitB := managerPath + "accounts/" + accountB.String() + "/portrait"
 	templatePath := managerPath + "portrait-template"

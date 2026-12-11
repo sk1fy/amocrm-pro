@@ -31,6 +31,10 @@ func TestPlatformAccountProfileAcrossReplicas(t *testing.T) {
 	defer owner.Close()
 	pilot := managerPilot{ctx: ctx, owner: owner}
 	pilot.fixture(t)
+	legacy := uuid.New()
+	_, err = owner.Exec(ctx, `INSERT INTO platform_lifecycle.accounts(id,amo_account_id)
+		VALUES($1,9007199254740993)`, legacy)
+	mustManager(t, err)
 	first, second := startManagerProcess(t), startManagerProcess(t)
 	certs := os.Getenv("PLATFORM_TEST_CERTS_DIR")
 	manager := tlsClient(t, certs, "manager-bff")
@@ -38,6 +42,13 @@ func TestPlatformAccountProfileAcrossReplicas(t *testing.T) {
 	core := tlsClient(t, certs, "core")
 	core.Timeout = 8 * time.Second
 	pilot.deliver(t, core, first.private)
+	var legacyProfile bool
+	mustManager(t, owner.QueryRow(ctx, `SELECT EXISTS(
+		SELECT FROM platform_manager.account_profiles WHERE account_id=$1
+	)`, legacy).Scan(&legacyProfile))
+	if legacyProfile {
+		t.Fatal("an installation changed the classification of an existing account")
+	}
 
 	var account uuid.UUID
 	mustManager(t, owner.QueryRow(ctx, `SELECT account_id FROM platform_manager.visible_accounts WHERE amo_account_id=2542`).Scan(&account))
@@ -57,7 +68,8 @@ func TestPlatformAccountProfileAcrossReplicas(t *testing.T) {
 		VALUES($1,'profile.amocrm.ru','Observed account',$2)`, account, observedAt)
 	mustManager(t, err)
 	start := managerRequest(t, manager, http.MethodGet, first.private+accountPath, writer, managerTestCommand{}, "", http.StatusOK)
-	if start.etag != `"1"` || !bytes.Contains(start.body, []byte(`"display_name":"Observed account"`)) {
+	if start.etag != `"1"` || !bytes.Contains(start.body, []byte(`"display_name":"Observed account"`)) ||
+		!bytes.Contains(start.body, []byte(`"classification":"Свободный клиент"`)) {
 		t.Fatalf("initial profile did not reflect the observed account: %s", start.body)
 	}
 	var observation struct {

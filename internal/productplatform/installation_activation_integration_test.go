@@ -191,10 +191,6 @@ func TestInstallationActivationAndUncertainDeal(t *testing.T) {
 		t.Fatalf("activation did not keep the first contact or search by phone: %+v", found)
 	}
 	episode := found.Items[0].ID
-	_, err = owner.Exec(ctx, `INSERT INTO platform_manager.account_profiles(account_id,classification)
- SELECT account_id,'Свободный клиент' FROM platform_manager.installations WHERE id=$1
- ON CONFLICT(account_id) DO UPDATE SET classification=EXCLUDED.classification`, episode)
-	mustManager(t, err)
 	review, err := store.review(ctx, reviewCommand{ID: uuid.New(), Key: uuid.New(), Episode: episode, Subject: subject,
 		RequestID: uuid.New(), Version: found.Items[0].Version, Input: reviewInput{Reviewed: true}})
 	mustManager(t, err)
