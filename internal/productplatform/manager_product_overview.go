@@ -156,7 +156,7 @@ func readCatalogStats(ctx context.Context, tx pgx.Tx, f productFilters, at time.
 func readConnectionProblems(ctx context.Context, tx pgx.Tx) ([]productConnectionProblem, error) {
 	rows, err := tx.Query(ctx, `
 		SELECT m.installation_id,p.id,p.display_name,p.line,m.account_id,m.amo_account_id::text,
-			COALESCE(profile.display_name,i.display_name),i.current_domain,h.occurred_at
+			COALESCE(profile.display_name,`+observedAccountName+`),i.current_domain,h.occurred_at
 		FROM platform_manager.account_memberships m
 		JOIN platform_lifecycle.products p ON p.id=m.product_id AND p.catalog_version IS NOT NULL
 		LEFT JOIN platform_manager.account_identities i USING(account_id)

@@ -115,7 +115,7 @@ type installationSeek struct {
 const installationColumns = `inst.id,inst.account_id,amo_account_id,product_id,product_code,product_name,COALESCE(line,''),
 	inst.installation_id,inst.generation,inst.kind,opened_at,closed_at,last_lifecycle_event,lifecycle,
 	"authorization",reviewed_by,reviewed_at,valid_until,term_source,entitlement_version,inst.version, CASE WHEN lifecycle='current' AND "authorization"='authorized' THEN package_until END,
-	i.current_domain,COALESCE(p.display_name,i.display_name),p.classification,i.time_zone,
+	i.current_domain,` + managerAccountName + `,p.classification,i.time_zone,
 	w.amo_user_id,w.name,w.phone,w.email,w.role,
 	d.status,d.deal_id,d.deal_host,d.reason,d.retry_version,j.status,j.available_at,d.title IS NULL,t.numeric_value,t.observed_at,
 	ep.installed_by::text,ep.installer_email,versions.widget_version,(SELECT trial_extension_days FROM platform_lifecycle.products WHERE id=inst.product_id)`
@@ -136,7 +136,7 @@ const installationProfileJoins = `
 const installationListWhere = `
 	WHERE ($1='' OR strpos(amo_account_id::text, $1)>0 OR strpos(lower(product_name), lower($1))>0
 		OR strpos(lower(product_code), lower($1))>0 OR strpos(lower(i.current_domain), lower($1))>0
-		OR strpos(lower(COALESCE(p.display_name,i.display_name)), lower($1))>0
+		OR strpos(lower(` + managerAccountName + `), lower($1))>0
 		OR strpos(lower(w.name),lower($1))>0 OR strpos(lower(w.email),lower($1))>0
 		OR ($1 ~ '^[0-9()+ .-]+$' AND length(regexp_replace($1,'[^0-9]','','g'))>=3
 			AND strpos(w.phone,regexp_replace(regexp_replace($1,'[^0-9]','','g'),'^8([0-9]{10})$','7\1'))>0))

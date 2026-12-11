@@ -81,6 +81,11 @@ const accountObservationJoins = `
 		SELECT account_id,result_code FROM platform_manager.account_refresh_slots WHERE component='amostart'
 	) ls USING(account_id)`
 
+// amoCRM can return escaped account names. Decode the observed value once and
+// preserve names entered by managers.
+const observedAccountName = `replace(replace(i.display_name,'&quot;','"'),'&amp;','&')`
+const managerAccountName = `COALESCE(p.display_name,` + observedAccountName + `)`
+
 const rosterObservationState = `
 	CASE WHEN u.observed_at IS NULL THEN 'unknown'
 		WHEN u.failure_code IS NOT NULL OR u.fresh_until<=transaction_timestamp() THEN 'stale'
@@ -113,7 +118,7 @@ const accountSummaryJSON = `jsonb_build_object(
 	'account_id',a.account_id,'amo_account_id',a.amo_account_id::text,'current_domain',i.current_domain,
 	'domain_aliases',(SELECT array_agg(d.domain ORDER BY d.domain) FROM platform_manager.account_domains d
 		WHERE d.account_id=a.account_id AND d.domain<>i.current_domain),
-	'display_name',COALESCE(p.display_name,i.display_name),'classification',p.classification,'partner_name',p.partner_name,'version',COALESCE(p.version,1),
+	'display_name',` + managerAccountName + `,'classification',p.classification,'partner_name',p.partner_name,'version',COALESCE(p.version,1),
 	'checks',COALESCE((SELECT jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
         'component', CASE s.component WHEN 'license' THEN 'identity' ELSE s.component END,
         'attempted_at',s.attempted_at,'succeeded_at',COALESCE(s.succeeded_at,CASE s.component WHEN 'users' THEN u.observed_at WHEN 'license' THEN i.observed_at END),
@@ -192,7 +197,7 @@ func accountOrder(sort string) string {
 	case "current_domain":
 		return "lower(i.current_domain) NULLS LAST, a.amo_account_id, a.account_id"
 	case "display_name":
-		return "lower(COALESCE(p.display_name,i.display_name)) NULLS LAST, a.amo_account_id, a.account_id"
+		return "lower(" + managerAccountName + ") NULLS LAST, a.amo_account_id, a.account_id"
 	case "license_until":
 		return "l.license_until NULLS LAST, a.amo_account_id, a.account_id"
 	case "-license_until":
@@ -345,7 +350,7 @@ const accountListJoins = `
 	FROM platform_manager.visible_accounts a ` + accountObservationJoins + accountStatusJoin + accountRenewalJoin + accountTariffsJoin + accountLicenseTermsJoins
 
 const accountListWhere = `
-	WHERE ($1='' OR strpos(a.amo_account_id::text,$1)>0 OR strpos(lower(COALESCE(p.display_name,i.display_name)),lower($1))>0
+	WHERE ($1='' OR strpos(a.amo_account_id::text,$1)>0 OR strpos(lower(` + managerAccountName + `),lower($1))>0
 		OR strpos(lower(i.current_domain),lower($1))>0 OR strpos(lower(p.partner_name),lower($1))>0
 		OR EXISTS (SELECT FROM platform_manager.account_domains d WHERE d.account_id=a.account_id
 			AND d.domain<>i.current_domain AND strpos(lower(d.domain),lower($1))>0))
