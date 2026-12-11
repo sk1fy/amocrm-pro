@@ -52,9 +52,8 @@ func TestPlatformManagerAcrossReplicas(t *testing.T) {
 		FROM platform_lifecycle.accounts WHERE amo_account_id=9007199254740993`)
 	mustManager(t, err)
 	_, err = owner.Exec(ctx, `
-		INSERT INTO platform_manager.account_profiles(account_id,display_name,classification)
-		SELECT id,'Retail Alias','Свободный клиент'
-		FROM platform_lifecycle.accounts WHERE amo_account_id=9007199254740993`)
+		UPDATE platform_manager.account_profiles SET display_name='Retail Alias'
+		WHERE account_id=(SELECT id FROM platform_lifecycle.accounts WHERE amo_account_id=9007199254740993)`)
 	mustManager(t, err)
 
 	subject := managerTestActor{subject: uuid.New(), version: 1, grants: []string{"clients.read", "clients.write"}}
@@ -64,6 +63,9 @@ func TestPlatformManagerAcrossReplicas(t *testing.T) {
 	}
 	var removed, reinstalled, other managerInstallation
 	for _, item := range firstPage.Items {
+		if item.AccountClass == nil || *item.AccountClass != "Свободный клиент" {
+			t.Fatalf("installation did not receive the default client classification: %+v", item)
+		}
 		switch {
 		case item.Lifecycle == "removed":
 			removed = item

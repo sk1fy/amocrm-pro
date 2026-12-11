@@ -294,13 +294,20 @@ func (c stream) accepts(e wire.Event) bool {
 }
 
 func bindPair(ctx context.Context, tx pgx.Tx, account int64, product uuid.UUID, e wire.Event) (uuid.UUID, error) {
-	if _, err := tx.Exec(ctx, `INSERT INTO platform_lifecycle.accounts(id,amo_account_id)
-		VALUES($1,$2) ON CONFLICT DO NOTHING`, uuid.New(), account); err != nil {
+	created, err := tx.Exec(ctx, `INSERT INTO platform_lifecycle.accounts(id,amo_account_id)
+		VALUES($1,$2) ON CONFLICT DO NOTHING`, uuid.New(), account)
+	if err != nil {
 		return uuid.Nil, err
 	}
 	var accountID uuid.UUID
 	if err := tx.QueryRow(ctx, `SELECT id FROM platform_lifecycle.accounts WHERE amo_account_id=$1`, account).Scan(&accountID); err != nil {
 		return uuid.Nil, err
+	}
+	if created.RowsAffected() == 1 {
+		if _, err := tx.Exec(ctx, `INSERT INTO platform_manager.account_profiles(account_id,classification)
+			VALUES($1,'Свободный клиент')`, accountID); err != nil {
+			return uuid.Nil, err
+		}
 	}
 	tag, err := tx.Exec(ctx, `
 		INSERT INTO platform_lifecycle.account_products(account_id,product_id,installation_id,integration_id)

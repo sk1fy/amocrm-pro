@@ -122,7 +122,7 @@ func TestAmoLicenseTrialUsesProviderTimeAndIndependentPaymentEvidence(t *testing
 			t.Fatalf("inconsistent projection: list=%+v detail=%+v", listed, detail)
 		}
 		if group != "" && (page.Summary.Overview[group].Total != 1 ||
-			page.Summary.Overview[group].ByClassification["unclassified"] != 1) {
+			page.Summary.Overview[group].ByClassification["Свободный клиент"] != 1) {
 			t.Fatalf("directory and overview disagree: %+v", page.Summary)
 		}
 	}
