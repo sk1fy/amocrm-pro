@@ -19,7 +19,7 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-"$docker_cmd" build --target test-base --build-arg "GO_VERSION=${GO_VERSION:-1.26.11}" -t "$project" .
+"$docker_cmd" build --target test-base --build-arg "GO_VERSION=${GO_VERSION:-1.26.12}" -t "$project" .
 "$docker_cmd" network create "$project" >/dev/null
 "$docker_cmd" run -d --name "$core" --network "$project" --network-alias core-db \
     -e POSTGRES_DB=amocrm_test -e POSTGRES_USER=amocrm -e POSTGRES_PASSWORD=core_db_test postgres:17-alpine >/dev/null

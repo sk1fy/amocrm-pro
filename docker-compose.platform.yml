@@ -20,7 +20,7 @@ services:
       target: platform-migrate
       args: &build-args
         BUILD_REVISION: "${BUILD_REVISION:-unknown}"
-        GO_VERSION: "${GO_VERSION:-1.26.11}"
+        GO_VERSION: "${GO_VERSION:-1.26.12}"
     environment:
       DATABASE_URL: &owner-dsn postgres://platform_owner:platform_owner_dev@postgres:5432/amocrm_platform?sslmode=disable
     depends_on:

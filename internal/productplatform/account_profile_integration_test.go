@@ -180,8 +180,23 @@ func TestPlatformAccountProfileAcrossReplicas(t *testing.T) {
 	if !reflect.DeepEqual(next.Summary, before.Summary) {
 		t.Fatalf("summary drifted between cursor pages: %s / %s", list.body, continued.body)
 	}
+	filter := "?renewal_channel=partner&data_group=no_data&q=fixture+partner&tariff=trial"
+	withoutHistory := managerRequest(t, manager, http.MethodGet, first.private+listPath+filter,
+		writer, managerTestCommand{}, "", http.StatusOK)
+	if page := managerJSON[accountPage](t, withoutHistory.body); page.Summary.Total != 0 {
+		t.Fatalf("partner profile matched before a license renewal: %s", withoutHistory.body)
+	}
+	addRenewal := func(channel string, recordedAt time.Time) {
+		t.Helper()
+		_, err := owner.Exec(ctx, `INSERT INTO platform_manager.account_license_history
+		    (id,account_id,source,previous_until,license_until,observed_at,recorded_at,renewal_channel)
+		    VALUES($1,$2,'amoSTART',$3::timestamptz,$3::timestamptz+interval '7 months',$3,$3,$4)`,
+			uuid.New(), account, recordedAt, channel)
+		mustManager(t, err)
+	}
+	addRenewal("partner", observedAt)
 	filtered := managerRequest(t, manager, http.MethodGet,
-		first.private+listPath+"?renewal_channel=partner&data_group=no_data&q=fixture+partner&tariff=trial",
+		first.private+listPath+filter,
 		writer, managerTestCommand{}, "", http.StatusOK)
 	matched := managerJSON[accountPage](t, filtered.body)
 	if matched.Summary.Total != 1 || matched.Summary.Overview["all"].Total != 2 ||
@@ -205,6 +220,13 @@ func TestPlatformAccountProfileAcrossReplicas(t *testing.T) {
 		t.Fatalf("our client assignment did not replace the partner assignment: %s", own.body)
 	}
 	q := url.Values{"classification": {"Наш клиент"}}
+	withHistory := managerRequest(t, manager, http.MethodGet, second.private+listPath+"?"+q.Encode(),
+		writer, managerTestCommand{}, "", http.StatusOK)
+	if page := managerJSON[accountPage](t, withHistory.body); len(page.Items) != 1 ||
+		!bytes.Contains(page.Items[0], []byte(`"renewal_channel":"partner"`)) {
+		t.Fatalf("classification change hid a recorded license renewal: %s", withHistory.body)
+	}
+	addRenewal("unknown", observedAt.Add(time.Hour))
 	ownList := managerRequest(t, manager, http.MethodGet, second.private+listPath+"?"+q.Encode(),
 		writer, managerTestCommand{}, "", http.StatusOK)
 	ownPage := managerJSON[accountPage](t, ownList.body)
