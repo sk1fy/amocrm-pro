@@ -74,6 +74,10 @@ API calls, workflow, retries, token refresh и cleanup выполняет worker
 
 ## Сервисы
 
+[Platform V1](docs/runbooks/platform-v1.md) обслуживает данные кабинетов,
+каталог, подписки и операции партнёров. У неё отдельные миграции
+`migrations-platform/` и [процедура выпуска](docs/runbooks/platform-v1-release.md).
+
 | Компонент | Назначение | Порт по умолчанию |
 | --- | --- | --- |
 | `api` | OAuth, widget API и webhook ingress | `127.0.0.1:8080` |

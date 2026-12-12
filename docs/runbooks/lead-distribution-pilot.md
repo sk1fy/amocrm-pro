@@ -124,7 +124,7 @@ Team testcontainer, не принимает произвольный DSN и со
 - Core: `make fmt-check vet openapi-check`, focused Docker race tests и
   `make distribution-team-bridge-test` с соответствующими migration/test images.
 - Team: `make gen`, помодульные `GOWORK=off` unit/race, company/gateway lint,
-  `make check-contract FRONTEND_DIR=../team-os-rs07`, профиль company PG.
+  `make check-contract FRONTEND_DIR=../team-os`, профиль company PG.
 - TeamOS/widget/admin UI — обязательные проверки своих репозиториев.
 
 Следующие варианты: сервер с CRM fixture для TLS/process/fault/restore проверок;

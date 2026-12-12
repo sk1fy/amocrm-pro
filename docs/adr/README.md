@@ -1,5 +1,6 @@
 # Architecture decision records
 
+- [ADR 0039: Activity 2.0 product data and browser administration](0039-activity-product-parity.md).
 - [0040](0040-activity-mvp-registration.md) — регистрация MVP Activity
   через существующую capability и установку OAuth.
 - [0041](0041-activity-tasks-through-gateway.md) — задачи панели Activity
@@ -61,14 +62,20 @@ scope belongs in GitHub Issues.
 
 - [0048. Проекции компаний и настройка CRM-процесса](0048-platform-company-projections.md).
 
+- [0049. Данные и счётчики очереди установок](0049-manager-installation-queue.md).
+- [0050. Контакт активации и сделка по эпизоду установки](0050-installation-activation-and-company-deal.md).
 - [0051. Общая воронка для сделок по установкам](0051-shared-installation-deal-settings.md).
 
+- [ADR 0052. Сводка списка клиентов в снимке Platform](0052-manager-client-overview.md).
+- [ADR 0053. Метрики каталога виджетов](0053-manager-widget-catalog-overview.md).
 - [0054. Подписи событий кабинета менеджеров](0054-manager-feed-presentation.md).
 
 - [0055. Отдельное право на каталог виджетов](0055-manager-catalog-read.md).
 
 - [0056. Суточная сверка аккаунтов](0056-account-daily-observations.md).
 
+- [0057. Назначение ответственного за сделку по установке](0057-installation-deal-owners.md).
+- [0058. Пакетная подписка аккаунта](0058-account-subscriptions.md).
 - [0059. Цены виджетов и шаг продления теста](0059-manager-product-tariffs.md).
 
 - [0061. Проверка установки при смене эпизода](0061-installation-review-continuity.md).
@@ -83,6 +90,8 @@ scope belongs in GitHub Issues.
 
 - [0068. Статистика сделок за период в кабинете менеджеров](0068-manager-pipeline-report.md).
 - [0069. Email установщика виджета](0069-installation-installer-email.md).
+- [0070. Способ продления в списке клиентов](0070-manager-renewal-from-license-history.md).
 - [0071. Доступ партнёра и применение промокода](0071-partner-portal.md).
 - [0072. Партнёрская подписка на TOP](0072-partner-subscriptions.md).
 - [0073. Каталог и контакты администраторов](0073-partner-catalog-admin-contacts.md).
+- [ADR: явные артефакты выпуска Platform V1](platform-v1-release-artifacts.md).

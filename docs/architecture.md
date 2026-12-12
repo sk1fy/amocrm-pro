@@ -64,9 +64,15 @@ Redis отсутствует по [ADR-0001](adr/0001-postgresql-without-redis.m
    are committed atomically.
 5. Worker reconciles the desired webhook subscription.
 
-Token refresh is version-fenced and a repeated `401` cannot rotate a token that
-another caller already refreshed. Known availability risk: the current refresh
-implementation holds a PostgreSQL transaction across the external OAuth call.
+Обновление OAuth использует аренду и проверку версии. Транзакция
+завершается до обращения к amoCRM. Порядок конкурентного обновления
+описан в [ADR 0017](adr/0017-oauth-refresh-lease.md).
+Worker очищает техническую историю по правилам
+[ADR 0016](adr/0016-technical-history-retention.md).
+
+Отдельная [Platform](runbooks/platform-v1.md) принимает события Core,
+строит проекции для кабинетов и хранит данные каталога и подписок.
+Её [выпуск](runbooks/platform-v1-release.md) включает собственные миграции.
 
 ## Widget request flow
 
@@ -151,8 +157,6 @@ process-local quota scope, bounded metrics and reproducible capacity evidence.
 
 - real installed-private-widget browser E2E evidence;
 - OAuth ingress rate limiting;
-- token refresh without an external call inside a DB transaction;
-- finite retention for jobs/audit/tombstones/workflow/effects;
 - complete webhook rotate/unregister and uninstall/revocation lifecycle;
 - widget settings endpoint and stable JSON errors;
 - production Grafana/Alertmanager, target-server backup/restore, live widget

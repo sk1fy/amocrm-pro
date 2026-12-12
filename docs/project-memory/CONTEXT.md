@@ -7,11 +7,11 @@
 ## Snapshot
 
 - Исходный snapshot: 2026-09-19, commit `4a977a4`.
-- Структура документации и число миграций сверены 06.10.2026 по локальным
-  исходникам; эта сверка не подтверждает состояние развёрнутых процессов.
-- Runtime: Go 1.25, PostgreSQL 17 Alpine.
-- Миграции разделены по владельцам: 22 Core, 4 Activity и 8 CRM Events `up`-миграций;
-  номер Core `000013` намеренно свободен.
+- Сверка 12.12.2026. Версия Go закреплена в [go.mod](../../go.mod).
+  PostgreSQL 17 Alpine. Миграции Core, Activity и CRM Events находятся
+  в `migrations/`, `migrations/activity/` и `migrations/crmevents/`.
+  Номер Core `000013` намеренно свободен. Миграции Platform лежат
+  отдельно в `migrations-platform/`. Состояние среды проверяйте при выпуске.
 - Activity и CRM Events поддерживают embedded и отдельный gRPC deployment;
   Core сохраняет durable outbox и управляет внешними amoCRM-вызовами.
 - Admin listener поддерживает внутренние чтение и durable commands, включая
