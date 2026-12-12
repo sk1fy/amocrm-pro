@@ -35,7 +35,7 @@ ADR фиксируют архитектурные решения; GitHub Issues 
 ## Контроль задач
 
 - [ADR-0038](adr/0038-task-control-hybrid-integration.md) — Core проверяет JWT/установку; правила выдаёт TeamOS.
-- [КТ-01.03: настройка и проверки](../../team-os-backend/docs/integrations/task-control-connection.md).
+- [КТ-01.03: настройка и проверки](https://github.com/sk1fy/team-os-backend/blob/main/docs/integrations/task-control-connection.md).
 
 ## Проверки и ограничения
 
