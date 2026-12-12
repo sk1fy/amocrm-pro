@@ -26,6 +26,10 @@
 - [Контроль задач: запуск и приёмка MVP](task-control-mvp.md).
 - [Контроль задач: lifecycle](task-control-lifecycle.md).
 - [Контроль задач: приёмка R06](task-control-r06-acceptance.md).
+- [Вход в компанию из виджета amoCRM](company-entry.md).
+- [Каталог продуктов V1](platform-catalog-v1.md).
+- [Выпустить и восстановить Platform V1](platform-v1-release.md).
+- [Запустить Platform V1](platform-v1.md).
 
 Runbooks must use sanitized examples and must not contain credentials,
 production payloads or environment-specific recovery secrets.

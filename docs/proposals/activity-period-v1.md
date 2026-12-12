@@ -1,6 +1,7 @@
 # Activity: неделя и месяц (period-v1)
 
-Статус: в работе, ветка `feat/activity-period-week-month` (amocrm-pro и rakurs-widgets-new).
+Метод `/api/v1/activity/view/period` реализован в Core (#97),
+экраны недели и месяца — в rakurs-widgets-new (#41).
 Дата: 2026-11-06. Источник требований — утверждённый концепт «Контроль активности ·
 Сводный вариант» (вкладки «Неделя»/«Месяц») и решения владельца продукта ниже.
 Этот файл — **единый контракт** между backend (Activity) и web-panel.
