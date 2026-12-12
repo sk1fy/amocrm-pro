@@ -2,9 +2,12 @@ package amocrm
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/mail"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -56,6 +59,8 @@ const (
 	observedUsersMaxPages = 4
 )
 
+var observedAdminPhone = regexp.MustCompile(`^\+[1-9][0-9]{7,14}$`)
+
 type observedUsersPage struct {
 	Number *int `json:"_page"`
 	Count  *int `json:"_page_count"`
@@ -67,8 +72,10 @@ type observedUsersPage struct {
 	} `json:"_links"`
 	Embedded struct {
 		Users []struct {
-			ID     int64   `json:"id"`
-			Name   *string `json:"name"`
+			ID     int64           `json:"id"`
+			Name   *string         `json:"name"`
+			Email  json.RawMessage `json:"email"`
+			Phone  json.RawMessage `json:"phone_number"`
 			Rights struct {
 				Active *bool `json:"is_active"`
 				Admin  *bool `json:"is_admin"`
@@ -83,7 +90,7 @@ func (c *Client) ObserveCRMUsers(ctx context.Context, installation uuid.UUID) (s
 	var total, pages *int
 	for page := 1; page <= observedUsersMaxPages; page++ {
 		var response observedUsersPage
-		path := fmt.Sprintf("/api/v4/users?limit=%d&page=%d", observedUsersPageSize, page)
+		path := fmt.Sprintf("/api/v4/users?limit=%d&page=%d&with=phone_number", observedUsersPageSize, page)
 		if err := c.DoJSON(ctx, installation, http.MethodGet, path, nil, &response); err != nil {
 			return nil, err
 		}
@@ -104,9 +111,24 @@ func (c *Client) ObserveCRMUsers(ctx context.Context, installation uuid.UUID) (s
 				return nil, ErrIncompleteResponse
 			}
 			seen[entry.ID] = true
-			users = append(users, serviceapi.ObservedCRMUser{
+			user := serviceapi.ObservedCRMUser{
 				ID: entry.ID, Name: *entry.Name, IsActive: *entry.Rights.Active, IsAdmin: *entry.Rights.Admin,
-			})
+			}
+			if user.IsAdmin && user.IsActive {
+				var email, phone string
+				if json.Unmarshal(entry.Email, &email) == nil {
+					email = strings.TrimSpace(email)
+					if parsed, err := mail.ParseAddress(email); err == nil && parsed.Address == email && len(email) <= 320 {
+						user.AdminEmail = email
+					}
+				}
+				if json.Unmarshal(entry.Phone, &phone) == nil {
+					if number := strings.NewReplacer(" ", "", "-", "", "(", "", ")", "").Replace(phone); len(phone) <= 48 && observedAdminPhone.MatchString(number) {
+						user.AdminPhone = number
+					}
+				}
+			}
+			users = append(users, user)
 		}
 		if !consistentObservedPage(page, len(entries), len(users), more, total, pages) {
 			return nil, ErrIncompleteResponse

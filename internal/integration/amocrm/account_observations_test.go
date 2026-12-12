@@ -42,7 +42,7 @@ func TestObservedCRMUsersRequireACompleteRoster(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			client := observationTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 				page, err := strconv.Atoi(r.URL.Query().Get("page"))
-				if err != nil || page < 1 || page > len(tc.responses) || r.URL.Path != "/api/v4/users" || r.URL.Query().Get("limit") != "250" {
+				if err != nil || page < 1 || page > len(tc.responses) || r.URL.Path != "/api/v4/users" || r.URL.Query().Get("limit") != "250" || r.URL.Query().Get("with") != "phone_number" {
 					t.Errorf("unexpected request %s", r.URL.RequestURI())
 					w.WriteHeader(http.StatusBadRequest)
 					return
@@ -136,5 +136,28 @@ func TestInstalledWidgetVersionsMatchActiveOAuthClientsAcrossPages(t *testing.T)
 	got, err := client.InstalledWidgetVersions(t.Context(), installation, map[string]string{wanted: "first", disabled: "second"})
 	if err != nil || calls != 2 || len(got) != 1 || got["first"] != "1.12.4" {
 		t.Fatalf("calls=%d, versions=%v, err=%v", calls, got, err)
+	}
+}
+
+func TestAccountRosterOnlySuppliesActiveAdministratorContacts(t *testing.T) {
+	client := observationTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("with") != "phone_number" {
+			t.Error("missing phone_number request")
+		}
+		_, _ = fmt.Fprint(w, `{"_embedded":{"users":[
+ {"id":1,"name":"Visible","email":"admin@example.invalid","phone_number":"+7 (000) 000-00-00","rights":{"is_active":true,"is_admin":true}},
+ {"id":2,"name":"Inactive","email":"inactive@example.invalid","phone_number":"+70000000001","rights":{"is_active":false,"is_admin":true}},
+ {"id":3,"name":"Ordinary","email":"ordinary@example.invalid","phone_number":"+70000000002","rights":{"is_active":true,"is_admin":false}},
+ {"id":4,"name":"Malformed","email":"bad","phone_number":{"value":"unknown"},"rights":{"is_active":true,"is_admin":true}}
+ ]}}`)
+	})
+	users, err := client.ObserveCRMUsers(t.Context(), uuid.New())
+	if err != nil || len(users) != 4 || users[0].AdminEmail != "admin@example.invalid" || users[0].AdminPhone != "+70000000000" {
+		t.Fatal("missing active administrator contacts", err)
+	}
+	for _, u := range users[1:] {
+		if u.AdminPhone != "" || u.AdminEmail != "" {
+			t.Fatalf("unexpected contact data for user %d", u.ID)
+		}
 	}
 }

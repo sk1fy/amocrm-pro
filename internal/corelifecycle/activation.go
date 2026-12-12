@@ -11,6 +11,8 @@ import (
 	wire "github.com/sk1fy/amocrm-pro/internal/platformlifecycle"
 )
 
+var ErrInvalidPromo = errors.New("promo code unavailable")
+
 var ErrActivationUnavailable = errors.New("activation unavailable for this installation")
 
 type ActivationClient struct {
@@ -51,6 +53,8 @@ func (c *ActivationClient) Apply(ctx context.Context, input wire.ActivationReque
 			return result, errors.New("invalid activation response")
 		}
 		return result, nil
+	case http.StatusUnprocessableEntity:
+		return result, ErrInvalidPromo
 	case http.StatusNotFound:
 		return result, ErrActivationUnavailable
 	default:

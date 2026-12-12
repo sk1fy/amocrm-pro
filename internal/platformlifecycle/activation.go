@@ -20,6 +20,7 @@ type ActivationScope struct {
 }
 
 type ActivationContact struct {
+	Promo   string `json:"promo_code,omitempty"`
 	UserID  int64  `json:"amo_user_id"`
 	Name    string `json:"name"`
 	Email   string `json:"email,omitempty"`

@@ -1220,11 +1220,14 @@ func (x *CRMUserRoster) GetUsers() []*ObservedCRMUser {
 }
 
 type ObservedCRMUser struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Id            int64                  `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
-	Name          string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
-	IsActive      bool                   `protobuf:"varint,3,opt,name=is_active,json=isActive,proto3" json:"is_active,omitempty"`
-	IsAdmin       bool                   `protobuf:"varint,4,opt,name=is_admin,json=isAdmin,proto3" json:"is_admin,omitempty"`
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	Id       int64                  `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
+	Name     string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	IsActive bool                   `protobuf:"varint,3,opt,name=is_active,json=isActive,proto3" json:"is_active,omitempty"`
+	IsAdmin  bool                   `protobuf:"varint,4,opt,name=is_admin,json=isAdmin,proto3" json:"is_admin,omitempty"`
+	// Only for active administrators in the private Platform observation.
+	AdminEmail    string `protobuf:"bytes,5,opt,name=admin_email,json=adminEmail,proto3" json:"admin_email,omitempty"`
+	AdminPhone    string `protobuf:"bytes,6,opt,name=admin_phone,json=adminPhone,proto3" json:"admin_phone,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1285,6 +1288,20 @@ func (x *ObservedCRMUser) GetIsAdmin() bool {
 		return x.IsAdmin
 	}
 	return false
+}
+
+func (x *ObservedCRMUser) GetAdminEmail() string {
+	if x != nil {
+		return x.AdminEmail
+	}
+	return ""
+}
+
+func (x *ObservedCRMUser) GetAdminPhone() string {
+	if x != nil {
+		return x.AdminPhone
+	}
+	return ""
 }
 
 type AccountDirectoryRequest struct {
@@ -1595,12 +1612,16 @@ const file_api_proto_platform_v1_proto_rawDesc = "" +
 	"\n" +
 	"_time_zone\"J\n" +
 	"\rCRMUserRoster\x129\n" +
-	"\x05users\x18\x01 \x03(\v2#.amocrm.platform.v1.ObservedCRMUserR\x05users\"m\n" +
+	"\x05users\x18\x01 \x03(\v2#.amocrm.platform.v1.ObservedCRMUserR\x05users\"\xaf\x01\n" +
 	"\x0fObservedCRMUser\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x03R\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x1b\n" +
 	"\tis_active\x18\x03 \x01(\bR\bisActive\x12\x19\n" +
-	"\bis_admin\x18\x04 \x01(\bR\aisAdmin\"s\n" +
+	"\bis_admin\x18\x04 \x01(\bR\aisAdmin\x12\x1f\n" +
+	"\vadmin_email\x18\x05 \x01(\tR\n" +
+	"adminEmail\x12\x1f\n" +
+	"\vadmin_phone\x18\x06 \x01(\tR\n" +
+	"adminPhone\"s\n" +
 	"\x17AccountDirectoryRequest\x12$\n" +
 	"\x0eamo_account_id\x18\x01 \x01(\x03R\famoAccountId\x122\n" +
 	"\x15after_installation_id\x18\x02 \x01(\tR\x13afterInstallationId\"\xe5\x02\n" +

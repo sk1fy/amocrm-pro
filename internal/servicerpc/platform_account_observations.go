@@ -65,9 +65,14 @@ func (s *platformAccountObservationsServer) observe(ctx context.Context, req *pl
 	case serviceapi.ObservedCRMUserRoster:
 		roster := &platformpb.CRMUserRoster{Users: make([]*platformpb.ObservedCRMUser, 0, len(observed))}
 		for _, user := range observed {
-			roster.Users = append(roster.Users, &platformpb.ObservedCRMUser{
+			entry := &platformpb.ObservedCRMUser{
 				Id: user.ID, Name: user.Name, IsActive: user.IsActive, IsAdmin: user.IsAdmin,
-			})
+			}
+			if user.IsAdmin && user.IsActive {
+				entry.AdminEmail = user.AdminEmail
+				entry.AdminPhone = user.AdminPhone
+			}
+			roster.Users = append(roster.Users, entry)
 		}
 		response.Result = &platformpb.AccountObservation_Roster{Roster: roster}
 	case serviceapi.ObservedAmoMarket:

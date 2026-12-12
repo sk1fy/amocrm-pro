@@ -1,0 +1,468 @@
+package productplatform
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	wire "github.com/sk1fy/amocrm-pro/internal/platformlifecycle"
+	"github.com/sk1fy/amocrm-pro/internal/productplatform/storage"
+)
+
+func TestPlatformPartnerPortal(t *testing.T) {
+	if os.Getenv("PLATFORM_TEST_BINARY") == "" {
+		t.Skip("run make platform-test")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	defer cancel()
+	owner, err := storage.Open(ctx, os.Getenv("PLATFORM_TEST_OWNER_DSN"), storage.Owner, 2)
+	mustManager(t, err)
+	defer owner.Close()
+	pilot := managerPilot{ctx: ctx, owner: owner}
+	pilot.fixture(t)
+	_, err = owner.Exec(ctx, `TRUNCATE platform_manager.partner_plans CASCADE`)
+	mustManager(t, err)
+	process := startManagerProcess(t)
+	certs := os.Getenv("PLATFORM_TEST_CERTS_DIR")
+	manager, core := tlsClient(t, certs, "manager-bff"), tlsClient(t, certs, "core")
+	pilot.deliver(t, core, process.private)
+	pilot.deliverEvent(t, core, process.private, wire.Event{ID: uuid.New(), Version: 1, Kind: wire.Reauthorized, Installation: pilot.installation, Integration: pilot.integration, Account: "9007199254740993", Sequence: 7, Generation: 2, OccurredAt: time.Now().UTC(), Evidence: wire.Evidence{ID: uuid.New(), Source: "core_oauth"}})
+	_, err = owner.Exec(ctx, `INSERT INTO platform_lifecycle.verified_trial_policies SELECT product_id,version,rule,evidence FROM platform_lifecycle.initial_term_policies;
+ INSERT INTO platform_lifecycle.product_trial_revisions(product_id,version,rule,source_version,evidence) SELECT product_id,version,rule,version,evidence FROM platform_lifecycle.initial_term_policies;
+ UPDATE platform_lifecycle.products SET catalog_policy_version=1,catalog_version=1,availability='active',links='[{"label":"Установка","url":"https://example.test/install"}]',tariff_options='[{"name":"Year","months":12,"price_kopecks":1000000,"per_user":false}]' WHERE code='pilot-review';
+ INSERT INTO platform_manager.installation_contacts(episode_id,amo_user_id,name,phone,consent_version)
+ SELECT id,1,'Contact',CASE WHEN generation=2 THEN '+79991234567' ELSE '+79991234568' END,'v1' FROM platform_manager.installations WHERE amo_account_id=9007199254740993;
+ INSERT INTO platform_manager.account_rosters(account_id,roster,active_count,evidence_id,observed_at,fresh_until)
+ SELECT id,'[{"id":"301","name":"Visible","is_admin":true,"is_active":true},{"id":"302","name":"Secret","is_admin":false,"is_active":true},{"id":"303","name":"Disabled","is_admin":true,"is_active":false}]',2,gen_random_uuid(),now(),now()+interval '1 day' FROM platform_lifecycle.accounts WHERE amo_account_id=9007199254740993`)
+	mustManager(t, err)
+	_, err = owner.Exec(ctx, `UPDATE platform_manager.account_rosters SET admin_contact_evidence=evidence_id,
+ admin_contacts='{"301":{"email":"visible@example.invalid","phone":"+70000000000"},"302":{"email":"hidden@example.invalid"},"303":{"email":"inactive@example.invalid"}}';
+ INSERT INTO platform_manager.partner_catalog_copy(product_code,category,description) VALUES('pilot-review','Аналитика','Описание для партнёра')
+ ON CONFLICT(product_code) DO UPDATE SET category=excluded.category,description=excluded.description`)
+	mustManager(t, err)
+	primary, other := uuid.New(), uuid.New()
+	body := map[string]any{"partner_id": other, "action": "read", "phones": []string{"+79991234568"}, "pro": false}
+	call := func(client *http.Client, path string, key uuid.UUID, status int) []byte {
+		t.Helper()
+		raw, err := json.Marshal(body)
+		mustManager(t, err)
+		req, err := http.NewRequestWithContext(ctx, "POST", process.private+managerPath+"partner/"+path, bytes.NewReader(raw))
+		mustManager(t, err)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Request-ID", uuid.NewString())
+		if key != uuid.Nil {
+			req.Header.Set("Idempotency-Key", key.String())
+		}
+		res, err := client.Do(req)
+		mustManager(t, err)
+		defer res.Body.Close()
+		data, err := io.ReadAll(res.Body)
+		mustManager(t, err)
+		if res.StatusCode != status {
+			t.Fatalf("got %d, expected %d: %s", res.StatusCode, status, data)
+		}
+		return data
+	}
+	call(core, "scope", uuid.Nil, 403)
+	call(manager, "scope", uuid.Nil, 409)
+	revision := time.Now().UTC().Truncate(time.Microsecond)
+	syncPlan := func(id uuid.UUID, at time.Time, phone string) {
+		t.Helper()
+		old := body
+		body = map[string]any{"partner_id": id, "revision": at, "pro_until": revision.Add(time.Hour), "action": "sync", "partner_name": "Partner example", "phones": []string{phone}}
+		call(manager, "promos", uuid.Nil, 200)
+		body = old
+	}
+	syncPlan(other, revision, "+79991234568")
+	syncPlan(primary, revision, "+79991234567")
+	read := func() partnerScope { return managerJSON[partnerScope](t, call(manager, "scope", uuid.Nil, 200)) }
+	if scope := read(); len(scope.Accounts)+len(scope.Installations) != 0 {
+		t.Fatal("old contact still linked")
+	}
+	body["partner_id"], body["phones"] = primary, []string{"+79991234567"}
+	scope := read()
+	if len(scope.Accounts) != 1 || len(scope.Installations) != 1 || len(scope.Products) != 1 || scope.Products[0].Install == "" || bytes.Contains(scope.Accounts[0], []byte("admins")) || bytes.Contains(scope.Accounts[0], []byte("widgets")) {
+		t.Fatalf("base scope: %+v", scope)
+	}
+	if scope.Products[0].Category != "Аналитика" || scope.Products[0].Description != "Описание для партнёра" {
+		t.Fatal("missing publication copy")
+	}
+	x := scope.Installations[0]
+	if x.Price != 5000 || !x.Trial || x.Until == nil {
+		t.Fatalf("quote: %+v", x)
+	}
+	body["pro"] = true
+	data := read().Accounts[0]
+	if !bytes.Contains(data, []byte("Visible")) || bytes.Contains(data, []byte("Secret")) || bytes.Contains(data, []byte("Disabled")) {
+		t.Fatalf("admin scope: %s", data)
+	}
+	if !bytes.Contains(data, []byte("visible@example.invalid")) || !bytes.Contains(data, []byte("+70000000000")) || bytes.Count(data, []byte("example.invalid")) != 1 {
+		t.Fatal("active-administrator contacts did not match the evidence")
+	}
+	var count int
+	mustManager(t, owner.QueryRow(ctx, `SELECT count(*) FROM platform_manager.partner_admin_reads WHERE partner_id=$1 AND admin_count=1`, body["partner_id"]).Scan(&count))
+	if count != 1 {
+		t.Fatal("missing disclosure audit")
+	}
+	_, err = owner.Exec(ctx, `UPDATE platform_manager.account_rosters SET failure_code='stale'`)
+	mustManager(t, err)
+	if bytes.Contains(read().Accounts[0], []byte("admins")) {
+		t.Fatal("stale roster disclosed administrator data")
+	}
+	_, err = owner.Exec(ctx, `UPDATE platform_manager.account_rosters SET failure_code=NULL,evidence_id=gen_random_uuid()`)
+	mustManager(t, err)
+	if bytes.Contains(read().Accounts[0], []byte("example.invalid")) {
+		t.Fatal("contacts from a previous roster leaked")
+	}
+	body["action"], body["episode_id"] = "trial", x.ID
+	key := uuid.New()
+	body["partner_id"], body["phones"] = other, []string{"+79991234568"}
+	call(manager, "action", key, 404)
+	body["partner_id"], body["phones"] = primary, []string{"+79991234567"}
+	call(manager, "action", key, 200)
+	call(manager, "action", key, 200)
+	call(manager, "action", uuid.New(), 422)
+	order := uuid.New()
+	body["action"], body["order_id"], body["price_rub"] = "purchase", order, 1
+	if !bytes.Contains(call(manager, "action", order, 422), []byte("purchase_rejected")) {
+		t.Fatal("missing final denial")
+	}
+	body["price_rub"] = 5000
+	call(manager, "action", order, 409)
+	order = uuid.New()
+	body["order_id"] = order
+	call(manager, "action", order, 200)
+	call(manager, "action", order, 200)
+	body["price_rub"] = 6000
+	call(manager, "action", order, 409)
+	delete(body, "price_rub")
+	delete(body, "order_id")
+	delete(body, "episode_id")
+	body["action"] = "read"
+	after := read().Installations[0]
+	if after.Price != 6000 || !after.Renewal || !after.Trial || after.Until == nil || !after.Until.Equal(x.Until.AddDate(0, 0, 7).AddDate(1, 0, 0)) {
+		t.Fatalf("renewal: %+v", after)
+	}
+
+	// A second product with no prior trial exercises promo grants without a term.
+	_, err = owner.Exec(ctx, `INSERT INTO platform_lifecycle.product_trial_revisions(product_id,version,rule)
+ SELECT id,1,'none' FROM platform_lifecycle.products WHERE code='other-review';
+ UPDATE platform_lifecycle.products SET display_name='Other',line='TOP',catalog_policy_version=1,catalog_version=1,availability='active',links='[]' WHERE code='other-review'`)
+	mustManager(t, err)
+
+	// Grant requires a fresh paid renewal with an active partner and a PRO plan.
+	_, err = owner.Exec(ctx, `
+ INSERT INTO platform_manager.account_amostart_licenses(account_id,license_until,tariff,observed_at,evidence_id)
+ SELECT id,now()+interval '7 months','base',now(),gen_random_uuid() FROM platform_lifecycle.accounts WHERE amo_account_id=9007199254740993;
+ INSERT INTO platform_manager.account_license_history(id,account_id,source,previous_until,license_until,observed_at,duration_months,renewal_channel)
+ SELECT gen_random_uuid(),account_id,'amoSTART',now(),license_until,now()-interval '8 days',7,'partner'
+ FROM platform_manager.account_amostart_licenses`)
+	mustManager(t, err)
+	body["action"], body["episode_id"], body["active"] = "subscription", x.ID, true
+	grantKey := uuid.New()
+	call(manager, "action", grantKey, 422)
+	_, err = owner.Exec(ctx, `UPDATE platform_manager.account_license_history SET observed_at=now()`)
+	mustManager(t, err)
+	body["active"] = false
+	call(manager, "action", grantKey, 422)
+	body["active"], body["pro"] = true, false
+	call(manager, "action", grantKey, 422)
+	body["pro"], body["action"] = true, "read"
+	delete(body, "episode_id")
+	if !bytes.Contains(read().Accounts[0], []byte(`"subscription_available":true`)) {
+		t.Fatal("partner grant not available")
+	}
+	body["action"], body["episode_id"] = "subscription", x.ID
+	body["partner_id"], body["phones"] = other, []string{"+79991234568"}
+	call(manager, "action", grantKey, 404)
+	body["partner_id"], body["phones"] = primary, []string{"+79991234567"}
+	call(manager, "action", grantKey, 200)
+	call(manager, "action", grantKey, 200)
+	call(manager, "action", uuid.New(), 422)
+	checkPackage := func(want int) {
+		t.Helper()
+		mustManager(t, owner.QueryRow(ctx, `SELECT count(*) FROM platform_access.subscription_terms s JOIN platform_lifecycle.products p ON p.id=s.product_id WHERE p.line='TOP'`).Scan(&count))
+		if count != want {
+			t.Fatalf("got %d TOP products; want %d", count, want)
+		}
+	}
+	checkPackage(1)
+	_, err = owner.Exec(ctx, `UPDATE platform_manager.account_rosters SET active_count=3`)
+	mustManager(t, err)
+	checkPackage(1)
+	_, err = owner.Exec(ctx, `UPDATE platform_manager.partner_subscriptions SET over_limit_at=over_limit_at-interval '49 hours'`)
+	mustManager(t, err)
+	checkPackage(0)
+	_, err = owner.Exec(ctx, `UPDATE platform_manager.account_rosters SET active_count=2`)
+	mustManager(t, err)
+	checkPackage(1)
+
+	syncPlan(other, revision.Add(time.Second), "+79991234569")
+	body = map[string]any{"partner_id": primary, "phones": []string{"+79991234567"}, "revision": revision, "pro_until": revision.Add(time.Hour), "action": "create", "code": "ALPHA-1"}
+	createKey, disableKey := uuid.New(), uuid.New()
+	call(manager, "promos", uuid.Nil, 400)
+	ack := call(manager, "promos", createKey, 200)
+	call(manager, "promos", createKey, 200)
+	body["action"], body["enabled"] = "toggle", false
+	call(manager, "promos", createKey, 409)
+	call(manager, "promos", disableKey, 200)
+	input := wire.ActivationRequest{Scope: wire.ActivationScope{Installation: pilot.otherInstallation, Integration: pilot.otherIntegration, Account: 2542, Generation: 1, AuthorizationSequence: 1}, Contact: &wire.ActivationContact{UserID: 35, Name: "Referral", Phone: "+79991234569", Consent: wire.ContactConsent, Promo: "alpha-1"}}
+	activate := func(status int) {
+		t.Helper()
+		raw, err := json.Marshal(input)
+		mustManager(t, err)
+		res, err := core.Post(process.private+wire.ActivationPath, "application/json", bytes.NewReader(raw))
+		mustManager(t, err)
+		defer res.Body.Close()
+		if res.StatusCode != status {
+			t.Fatalf("activation: got %d, want %d", res.StatusCode, status)
+		}
+	}
+	activate(422)
+	body["enabled"] = true
+	call(manager, "promos", disableKey, 409)
+	call(manager, "promos", uuid.New(), 200)
+	body["enabled"] = false
+	if !bytes.Equal(call(manager, "promos", disableKey, 200), ack) {
+		t.Fatal("unstable promo receipt")
+	}
+	activate(200)
+	activate(200)
+	mustManager(t, owner.QueryRow(ctx, `SELECT count(*) FROM platform_manager.partner_redemptions r
+ JOIN platform_manager.installation_deals d USING(episode_id) JOIN platform_lifecycle.terms t USING(account_id,product_id)
+ WHERE d.status='skipped' AND r.new_client AND r.valid_until=t.valid_until AND t.entitlement_version=2 AND r.valid_until>now()+interval '27 days'`).Scan(&count))
+	if count != 1 {
+		t.Fatal("missing grant or deal suppression")
+	}
+	// An existing account can redeem once, but cannot become a new lead.
+	for n, kind := range []wire.Kind{wire.Uninstalled, wire.Reinstalled, wire.Uninstalled, wire.Reinstalled} {
+		seq := int64(8 + n)
+		generation := int64(2 + (n+1)/2)
+		source := "core_oauth"
+		if kind == wire.Uninstalled {
+			source = "core_uninstall"
+		}
+		pilot.deliverEvent(t, core, process.private, wire.Event{ID: uuid.New(), Version: 1, Kind: kind, Installation: pilot.installation, Integration: pilot.integration, Account: "9007199254740993", Sequence: seq, Generation: generation, OccurredAt: time.Now().UTC(), Evidence: wire.Evidence{ID: uuid.New(), Source: source}})
+		if kind == wire.Reinstalled {
+			input.Scope = wire.ActivationScope{Installation: pilot.installation, Integration: pilot.integration, Account: 9007199254740993, Generation: generation, AuthorizationSequence: seq}
+			input.Contact.Name = "AlreadyKnown"
+			if generation == 3 {
+				activate(200)
+			} else {
+				activate(422)
+			}
+		}
+	}
+	delete(body, "enabled")
+	delete(body, "code")
+	delete(body, "pro_until")
+	body["action"], body["revision"] = "sync", revision.Add(time.Second)
+	call(manager, "promos", uuid.Nil, 200)
+	body["revision"] = revision
+	call(manager, "promos", uuid.Nil, 409)
+	body["action"], body["revision"] = "read", revision.Add(time.Second)
+	stats := call(manager, "promos", uuid.Nil, 200)
+	if bytes.Contains(stats, []byte("AlreadyKnown")) || !bytes.Contains(stats, []byte(`"accounts":2`)) || !bytes.Contains(stats, []byte(`"clients":1`)) {
+		t.Fatalf("unexpected disclosure: %s", stats)
+	}
+	if !bytes.Contains(stats, []byte("Referral")) {
+		t.Fatal("prior referral lost after expiry")
+	}
+	body["action"], body["code"] = "create", "ALPHA-2"
+	call(manager, "promos", uuid.New(), 403)
+	body["code"] = "alpha-1"
+	if !bytes.Equal(call(manager, "promos", createKey, 200), ack) {
+		t.Fatal("old receipt leaked referrals")
+	}
+	// A promo overrides the registered phone, even after PRO expiry.
+	scopeFor := func(id uuid.UUID, phone string) partnerScope {
+		t.Helper()
+		body = map[string]any{"partner_id": id, "action": "read", "phones": []string{phone}, "pro": false}
+		return read()
+	}
+	primaryScope := scopeFor(primary, "+79991234567")
+	if len(primaryScope.Installations) != 1 || primaryScope.Installations[0].Account != "2542" {
+		t.Fatalf("promo scope: %+v", primaryScope)
+	}
+	claim := primaryScope.Installations[0]
+	if len(scopeFor(other, "+79991234569").Installations) != 0 {
+		t.Fatal("phone overrode promo")
+	}
+	body["action"], body["episode_id"] = "trial", claim.ID
+	call(manager, "action", uuid.New(), 404)
+	body["partner_id"], body["phones"] = primary, []string{"+79991234567"}
+	call(manager, "action", uuid.New(), 200)
+
+	// A later installation belongs to the acquired account's partner until
+	// a direct phone claim supersedes it. A transfer cannot expose both.
+	for n, kind := range []wire.Kind{wire.Uninstalled, wire.Reinstalled} {
+		source := "core_uninstall"
+		if n == 1 {
+			source = "core_oauth"
+		}
+		pilot.deliverEvent(t, core, process.private, wire.Event{ID: uuid.New(), Version: 1, Kind: kind, Installation: pilot.otherInstallation, Integration: pilot.otherIntegration, Account: "2542", Sequence: int64(2 + n), Generation: int64(n + 1), OccurredAt: time.Now().UTC(), Evidence: wire.Evidence{ID: uuid.New(), Source: source}})
+	}
+	input.Scope = wire.ActivationScope{Installation: pilot.otherInstallation, Integration: pilot.otherIntegration, Account: 2542, Generation: 2, AuthorizationSequence: 3}
+	input.Contact.Promo = ""
+	input.Contact.Phone = "+79991234560"
+	activate(200)
+	if len(scopeFor(primary, "+79991234567").Installations) != 1 {
+		t.Fatal("missing acquisition fallback")
+	}
+	syncPlan(other, revision.Add(2*time.Second), "+79991234560")
+	if len(scopeFor(primary, "+79991234567").Installations) != 0 || len(scopeFor(other, "+79991234560").Installations) != 1 {
+		t.Fatal("direct claim priority failed")
+	}
+	syncPlan(primary, revision.Add(3*time.Second), "+79991234560")
+	if len(scopeFor(primary, "+79991234560").Installations) != 0 || len(scopeFor(other, "+79991234560").Installations) != 0 {
+		t.Fatal("ambiguous phone was disclosed")
+	}
+	syncPlan(other, revision.Add(4*time.Second), "+79991234561")
+	current := scopeFor(primary, "+79991234560")
+	if len(current.Installations) != 1 {
+		t.Fatal("failed to transfer phone")
+	}
+	item := current.Installations[0]
+	// A direct payment followed by a manager renewal remains evidence of
+	// renewal pricing, a fresh +7 and the need for approval.
+	var account uuid.UUID
+	var version int64
+	mustManager(t, owner.QueryRow(ctx, `UPDATE platform_lifecycle.terms SET source='own_paid',entitlement_version=entitlement_version+1 WHERE product_id=$1 RETURNING account_id,entitlement_version`, item.Product).Scan(&account, &version))
+	actor := managerTestActor{subject: uuid.New(), version: 1, grants: []string{"clients.renew"}}
+	managerRequest(t, manager, http.MethodPost, process.private+managerPath+"accounts/"+account.String()+"/renewals", actor, newManagerTestCommand(account, version), renewalTestBody(item.Product, item.Until.AddDate(0, 3, 0), "Manual adjustment"), 201)
+	_, err = owner.Exec(ctx, `UPDATE platform_lifecycle.products SET tariff_options='[{"name":"Year","months":12,"price_kopecks":1000000,"per_user":false}]' WHERE code='other-review'`)
+	mustManager(t, err)
+	quote := read().Installations[0]
+	if !quote.Approval || !quote.Renewal || !quote.Trial || quote.Price != 6000 {
+		t.Fatalf("payment evidence lost: %+v", quote)
+	}
+	// Rebuild from the real manager change while keeping test receipts intact.
+	tx, err := owner.Begin(ctx)
+	mustManager(t, err)
+	defer tx.Rollback(ctx)
+	for _, direction := range []string{"down", "up"} {
+		sql, err := os.ReadFile("../../migrations-platform/000050_partner_payment_evidence." + direction + ".sql")
+		mustManager(t, err)
+		_, err = tx.Exec(ctx, string(sql))
+		mustManager(t, err)
+	}
+	mustManager(t, tx.QueryRow(ctx, `SELECT count(*) FROM platform_manager.direct_widget_payments WHERE account_id=$1 AND product_id=$2 AND version=$3`, account, item.Product, version).Scan(&count))
+	if count != 1 {
+		t.Fatal("manager history backfill failed")
+	}
+	mustManager(t, tx.Rollback(ctx))
+	denied := uuid.New()
+	body["action"], body["order_id"], body["price_rub"], body["episode_id"] = "purchase", denied, 6000, item.ID
+	call(manager, "action", denied, 422)
+	body["approved"] = true
+	call(manager, "action", denied, 422)
+	accepted := uuid.New()
+	body["order_id"] = accepted
+	call(manager, "action", accepted, 200)
+}
+
+func TestPlatformPartnerFreePromo(t *testing.T) {
+	if os.Getenv("PLATFORM_TEST_BINARY") == "" {
+		t.Skip("run make platform-test")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	defer cancel()
+	owner, err := storage.Open(ctx, os.Getenv("PLATFORM_TEST_OWNER_DSN"), storage.Owner, 2)
+	mustManager(t, err)
+	defer owner.Close()
+	process := startManagerProcess(t)
+	core := tlsClient(t, os.Getenv("PLATFORM_TEST_CERTS_DIR"), "core")
+	for _, rule := range []string{"free", "none", "protected"} {
+		t.Run(rule, func(t *testing.T) {
+			pilot := managerPilot{ctx: ctx, owner: owner}
+			pilot.fixture(t)
+			_, err := owner.Exec(ctx, `TRUNCATE platform_manager.partner_plans CASCADE;
+ INSERT INTO platform_manager.partner_plans(partner_id,revision,pro_until,phones,partner_name)
+ VALUES(gen_random_uuid(),now(),now()+interval '1 day',ARRAY['+79991234567'],'Partner example');
+ INSERT INTO platform_manager.partner_promos(code,partner_id) SELECT 'FREE-1',partner_id FROM platform_manager.partner_plans`)
+			mustManager(t, err)
+			if rule == "free" {
+				_, err = owner.Exec(ctx, `INSERT INTO platform_lifecycle.initial_term_policies(product_id,rule,version,evidence)
+ SELECT id,'free',1,'free policy' FROM platform_lifecycle.products WHERE code='other-review';
+ INSERT INTO platform_lifecycle.verified_trial_policies SELECT product_id,version,rule,evidence FROM platform_lifecycle.initial_term_policies WHERE rule='free';
+ INSERT INTO platform_lifecycle.product_trial_revisions(product_id,version,rule,source_version,evidence)
+ SELECT product_id,version,rule,version,evidence FROM platform_lifecycle.initial_term_policies WHERE rule='free'`)
+			} else {
+				_, err = owner.Exec(ctx, `INSERT INTO platform_lifecycle.product_trial_revisions(product_id,version,rule)
+ SELECT id,1,'none' FROM platform_lifecycle.products WHERE code='other-review'`)
+			}
+			mustManager(t, err)
+			_, err = owner.Exec(ctx, `UPDATE platform_lifecycle.products SET display_name='Free widget',line='FREE',catalog_policy_version=1,catalog_version=1,availability='active',links='[]' WHERE code='other-review'`)
+			mustManager(t, err)
+			first := time.Date(2024, 2, 29, 12, 0, 0, 0, time.UTC)
+			send := func(kind wire.Kind, seq, generation int64, at time.Time) {
+				source := "core_oauth"
+				if kind == wire.Uninstalled {
+					source = "core_uninstall"
+				}
+				pilot.deliverEvent(t, core, process.private, wire.Event{ID: uuid.New(), Version: 1, Kind: kind, Installation: pilot.otherInstallation, Integration: pilot.otherIntegration, Account: "2542", Sequence: seq, Generation: generation, OccurredAt: at, Evidence: wire.Evidence{ID: uuid.New(), Source: source}})
+			}
+			send(wire.Installed, 1, 1, first)
+			// Another installation arrives before the first activation form.
+			_, err = owner.Exec(ctx, `INSERT INTO platform_lifecycle.scope(integration_id,amo_account_id) VALUES($1,2542)`, pilot.integration)
+			mustManager(t, err)
+			pilot.deliverEvent(t, core, process.private, wire.Event{ID: uuid.New(), Version: 1, Kind: wire.Installed, Installation: pilot.installation, Integration: pilot.integration, Account: "2542", Sequence: 1, Generation: 1, OccurredAt: first.Add(time.Hour), Evidence: wire.Evidence{ID: uuid.New(), Source: "core_oauth"}})
+			if rule == "protected" {
+				_, err = owner.Exec(ctx, `INSERT INTO platform_manager.account_profiles(account_id,classification) SELECT id,'Наш клиент' FROM platform_lifecycle.accounts WHERE amo_account_id=2542 ON CONFLICT(account_id) DO UPDATE SET classification='Наш клиент'`)
+				mustManager(t, err)
+			}
+			input := wire.ActivationRequest{Scope: wire.ActivationScope{Installation: pilot.otherInstallation, Integration: pilot.otherIntegration, Account: 2542, Generation: 1, AuthorizationSequence: 1}, Contact: &wire.ActivationContact{UserID: 100, Name: "Free referral", Phone: "+79991234569", Consent: wire.ContactConsent, Promo: "free-1"}}
+			activate := func(want int) {
+				t.Helper()
+				raw, err := json.Marshal(input)
+				mustManager(t, err)
+				res, err := core.Post(process.private+wire.ActivationPath, "application/json", bytes.NewReader(raw))
+				mustManager(t, err)
+				defer res.Body.Close()
+				if res.StatusCode != want {
+					t.Fatalf("activation got %d, want %d", res.StatusCode, want)
+				}
+			}
+			activate(200)
+			activate(200)
+			var ok bool
+			mustManager(t, owner.QueryRow(ctx, `SELECT r.new_client=$1 AND o.partner_id=p.partner_id AND d.status='skipped'
+ AND t.source='free' AND t.entitlement_version=2 AND t.valid_until=r.valid_until
+ AND t.valid_until='2034-03-28 12:00:00+00'::timestamptz
+ AND NOT EXISTS(SELECT FROM platform_manager.direct_widget_payments)
+ AND NOT EXISTS(SELECT FROM platform_manager.partner_extensions)
+ FROM platform_manager.partner_redemptions r
+ JOIN platform_manager.partner_promos p USING(code)
+ JOIN platform_manager.partner_installation_owners o ON o.id=r.episode_id
+ JOIN platform_manager.installation_deals d ON d.episode_id=r.episode_id
+ JOIN platform_lifecycle.terms t ON t.account_id=r.account_id AND t.product_id=r.product_id`, rule != "protected").Scan(&ok))
+			if !ok {
+				t.Fatal("wrong FREE term, attribution or payment")
+			}
+			if rule == "protected" {
+				mustManager(t, owner.QueryRow(ctx, `SELECT classification='Наш клиент' AND NOT EXISTS(SELECT FROM platform_manager.partner_profile_assignments) FROM platform_manager.account_profiles`).Scan(&ok))
+			} else {
+				mustManager(t, owner.QueryRow(ctx, `SELECT a.classification='Клиент партнёра' AND a.partner_name='Partner example'
+  AND a.version=history.version AND (SELECT count(*) FROM platform_manager.partner_installation_owners d WHERE d.partner_id=history.partner_id)=2
+  FROM platform_manager.account_profiles a JOIN platform_manager.partner_profile_assignments history USING(account_id)`).Scan(&ok))
+			}
+			if !ok {
+				t.Fatal("wrong classification or missing referral fallback")
+			}
+			send(wire.Uninstalled, 2, 1, first.AddDate(0, 1, 0))
+			send(wire.Reinstalled, 3, 2, first.AddDate(0, 2, 0))
+			input.Scope.Generation, input.Scope.AuthorizationSequence = 2, 3
+			activate(422)
+			mustManager(t, owner.QueryRow(ctx, `SELECT source='free' AND entitlement_version=2 AND valid_until='2034-03-28 12:00:00+00'::timestamptz FROM platform_lifecycle.terms WHERE source='free'`).Scan(&ok))
+			if !ok {
+				t.Fatal("FREE extended twice after reinstall")
+			}
+		})
+	}
+}
