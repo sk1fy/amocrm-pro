@@ -104,7 +104,13 @@ type accountCRMUser struct {
 	Admin  bool   `json:"is_admin"`
 }
 
+type observedAdminContact struct {
+	Email string `json:"email,omitempty"`
+	Phone string `json:"phone,omitempty"`
+}
+
 type accountObservation struct {
+	AdminContacts   map[string]observedAdminContact
 	AmoMarket       *marketObservation
 	At              time.Time
 	Identity        *accountIdentityObservation
@@ -382,6 +388,7 @@ func decodeAccountObservation(response *platformpb.AccountObservation, part acco
 	if roster == nil || len(roster.Users) > 1000 {
 		return out, false
 	}
+	out.AdminContacts = make(map[string]observedAdminContact)
 	out.Roster = make([]accountCRMUser, 0, len(roster.Users))
 	seen := make(map[int64]bool, len(roster.Users))
 	for _, user := range roster.Users {
@@ -391,6 +398,10 @@ func decodeAccountObservation(response *platformpb.AccountObservation, part acco
 		seen[user.Id] = true
 		if user.IsActive {
 			out.Active++
+		}
+		if user.IsAdmin && user.IsActive && (user.AdminEmail != "" || user.AdminPhone != "") &&
+			managerText(user.AdminEmail, 0, 320) && managerText(user.AdminPhone, 0, 16) {
+			out.AdminContacts[strconv.FormatInt(user.Id, 10)] = observedAdminContact{Email: user.AdminEmail, Phone: user.AdminPhone}
 		}
 		out.Roster = append(out.Roster, accountCRMUser{
 			ID: strconv.FormatInt(user.Id, 10), Name: user.Name, Active: user.IsActive, Admin: user.IsAdmin,
@@ -473,9 +484,9 @@ func publishAccountObservation(ctx context.Context, tx pgx.Tx, p accountRefreshP
 	if p.Component == refreshUsers {
 		_, err := tx.Exec(ctx, `
 			WITH observed AS (
-				INSERT INTO platform_manager.account_rosters AS roster(account_id,roster,active_count,evidence_id,observed_at,fresh_until)
-				VALUES($1,$2,$3,$4,$5,$6)
-				ON CONFLICT(account_id) DO UPDATE SET roster=EXCLUDED.roster,active_count=EXCLUDED.active_count,
+				INSERT INTO platform_manager.account_rosters AS roster(account_id,roster,active_count,evidence_id,observed_at,fresh_until,admin_contact_evidence,admin_contacts)
+				VALUES($1,$2,$3,$4,$5,$6,$4,$8)
+				ON CONFLICT(account_id) DO UPDATE SET admin_contact_evidence=EXCLUDED.admin_contact_evidence,admin_contacts=EXCLUDED.admin_contacts,roster=EXCLUDED.roster,active_count=EXCLUDED.active_count,
 					evidence_id=EXCLUDED.evidence_id,observed_at=EXCLUDED.observed_at,
 					fresh_until=EXCLUDED.fresh_until,failure_code=NULL
 				WHERE roster.observed_at IS NULL OR roster.observed_at<=EXCLUDED.observed_at
@@ -487,7 +498,7 @@ func publishAccountObservation(ctx context.Context, tx pgx.Tx, p accountRefreshP
 			ON CONFLICT(account_id) DO UPDATE SET check_number=previous.check_number+1,
 				active_count=EXCLUDED.active_count,observed_at=EXCLUDED.observed_at,previous_active_count=previous.active_count
 			WHERE previous.observed_at IS NULL OR previous.observed_at<EXCLUDED.observed_at`,
-			p.Account, obs.Roster, obs.Active, uuid.New(), obs.At, obs.At.Add(rosterFreshness), checkSubscriptionSeats)
+			p.Account, obs.Roster, obs.Active, uuid.New(), obs.At, obs.At.Add(rosterFreshness), checkSubscriptionSeats, obs.AdminContacts)
 		return outcome, err
 	}
 	if len(obs.Identity.WidgetVersions) > 0 {

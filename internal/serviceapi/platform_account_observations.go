@@ -44,10 +44,12 @@ type ObservedAccountPaymentRequired struct{}
 func (ObservedAccountPaymentRequired) isAccountObservation() {}
 
 type ObservedCRMUser struct {
-	ID       int64
-	Name     string
-	IsActive bool
-	IsAdmin  bool
+	AdminEmail string `json:"-"`
+	AdminPhone string `json:"-"`
+	ID         int64
+	Name       string
+	IsActive   bool
+	IsAdmin    bool
 }
 
 type ObservedCRMUserRoster []ObservedCRMUser

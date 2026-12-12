@@ -133,6 +133,7 @@ paths:
                   minLength: 1
                   maxLength: 512
                   description: Required for rkrs_compact_fields, rkrs_client_avatar and rkrs_advanced_fields. Taken from the activation form and shown as the installation contact name.
+                promo_code: {type: string, pattern: '^[A-Za-z0-9-]{3,20}$'}
                 consent_version: {type: string, enum: [contact-v1]}
       responses:
         '200':
@@ -145,6 +146,7 @@ paths:
         '403': {$ref: '#/components/responses/Error403'}
         '404': {$ref: '#/components/responses/Error404'}
         '429': {$ref: '#/components/responses/Error429'}
+        '422': {description: Invalid or unavailable partner promo code.}
         '503': {$ref: '#/components/responses/Error503'}
   /internal/platform/v1/activation:
     post:
@@ -179,6 +181,7 @@ paths:
                     phone: {type: string, pattern: '^\+[1-9][0-9]{7,14}$'}
                     email: {type: string, maxLength: 320}
                     role: {type: string, maxLength: 256}
+                    promo_code: {type: string, pattern: '^[A-Za-z0-9-]{3,20}$'}
                     consent_version: {type: string, enum: [contact-v1]}
       responses:
         '200':
@@ -189,6 +192,7 @@ paths:
         '400': {description: Invalid scope or contact.}
         '403': {description: Core TLS identity required.}
         '404': {description: Current authorized installation episode unavailable.}
+        '422': {description: Invalid or unavailable partner promo code.}
         '503': {description: Activation store unavailable.}
   /api/v1/widget/account-license:
     post:

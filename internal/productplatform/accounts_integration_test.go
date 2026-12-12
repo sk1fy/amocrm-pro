@@ -124,8 +124,8 @@ func TestPlatformAccountsAcrossReplicas(t *testing.T) {
 	recoverAccountJob(t, ctx, pilot, queue.NewStore(jobs), jobID, false)
 	fresh := nextAccountFixtureCall(t, ctx, gateway)
 	fresh.answer <- accountFixtureAnswer{users: []*platformpb.ObservedCRMUser{
-		{Id: 10, Name: "Current", IsActive: true, IsAdmin: true},
-		{Id: 11, Name: "Inactive"},
+		{Id: 10, Name: "Current", IsActive: true, IsAdmin: true, AdminEmail: "admin@example.invalid", AdminPhone: "+70000000000"},
+		{Id: 11, Name: "Inactive", IsAdmin: true, AdminEmail: "hidden@example.invalid"},
 	}}
 	waitAccountOperation(t, ctx, manager, second.private+path(cmd1), writer, "succeeded")
 	waitAccountOperation(t, ctx, manager, first.private+path(cmd2), other, "succeeded")
@@ -134,6 +134,13 @@ func TestPlatformAccountsAcrossReplicas(t *testing.T) {
 	result := managerRequest(t, manager, http.MethodGet, first.private+usersPath+"?active=true&admin=true", writer, managerTestCommand{}, "", http.StatusOK)
 	if !bytes.Contains(result.body, []byte(`"name":"Current"`)) || bytes.Contains(result.body, []byte("Expired attempt")) {
 		t.Fatalf("expired lease replaced confirmed roster: %s", result.body)
+	}
+	var restricted bool
+	mustManager(t, owner.QueryRow(ctx, `SELECT admin_contact_evidence=evidence_id AND admin_contacts='{"10":{"email":"admin@example.invalid","phone":"+70000000000"}}'::jsonb
+ AND roster::text NOT LIKE '%example.invalid%' AND roster::text NOT LIKE '%70000000000%'
+ FROM platform_manager.account_rosters WHERE account_id=$1`, account).Scan(&restricted))
+	if !restricted || bytes.Contains(result.body, []byte("example.invalid")) || bytes.Contains(result.body, []byte("70000000000")) {
+		t.Fatal("admin contacts escaped their private roster evidence")
 	}
 	rosterDetail := managerRequest(t, manager, http.MethodGet, first.private+managerPath+"accounts/"+account.String(), reader, managerTestCommand{}, "", http.StatusOK)
 	type rosterSummary struct {

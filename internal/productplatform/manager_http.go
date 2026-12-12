@@ -58,6 +58,9 @@ func ManagerHandler(pool *pgxpool.Pool, options *ManagerOptions, accountGateway 
 		api.pipelineCatalog = newPipelineCatalogReader(observers[0])
 	}
 	mux := http.NewServeMux()
+	mux.HandleFunc("POST "+managerPath+"partner/scope", api.partner)
+	mux.HandleFunc("POST "+managerPath+"partner/action", api.partner)
+	mux.HandleFunc("POST "+managerPath+"partner/promos", api.partnerPromos)
 	mux.HandleFunc("GET "+managerPath+"installations", managerAuthorized("clients.read", false, api.list))
 	mux.HandleFunc("PUT "+managerPath+"installations/{id}/review", managerAuthorized("clients.write", true, api.review))
 	mux.HandleFunc("POST "+managerPath+"installations/{id}/deal-retry", managerAuthorized("clients.write", true, api.retryDeal))

@@ -83,3 +83,6 @@ scope belongs in GitHub Issues.
 
 - [0068. Статистика сделок за период в кабинете менеджеров](0068-manager-pipeline-report.md).
 - [0069. Email установщика виджета](0069-installation-installer-email.md).
+- [0071. Доступ партнёра и применение промокода](0071-partner-portal.md).
+- [0072. Партнёрская подписка на TOP](0072-partner-subscriptions.md).
+- [0073. Каталог и контакты администраторов](0073-partner-catalog-admin-contacts.md).

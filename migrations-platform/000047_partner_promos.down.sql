@@ -1,0 +1,1 @@
+DROP TABLE platform_manager.partner_redemptions,platform_manager.partner_promos,platform_manager.partner_plans;

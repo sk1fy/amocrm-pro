@@ -169,3 +169,22 @@ func TestPlatformV1CompanyContract(t *testing.T) {
 		t.Fatal("numeric CRM identifier accepted")
 	}
 }
+
+func TestPartnerPortalContract(t *testing.T) {
+	doc, err := openapi3.NewLoader().LoadFromFile("platform-partner-v1-openapi.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := doc.Validate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Security) != 1 || len(doc.Security[0]) != 1 || doc.Security[0]["managerBFF"] == nil {
+		t.Fatal("partner endpoints require the manager BFF certificate")
+	}
+	for _, suffix := range []string{"scope", "action", "promos"} {
+		path := doc.Paths.Find("/internal/platform/v1/managers/partner/" + suffix)
+		if path == nil || path.Post == nil || path.Post.Security != nil || path.Post.Parameters.GetByInAndName("header", "X-Request-ID") == nil {
+			t.Errorf("invalid partner route %s", suffix)
+		}
+	}
+}

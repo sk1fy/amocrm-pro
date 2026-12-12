@@ -143,6 +143,9 @@ message ObservedCRMUser {
   string name = 2;
   bool is_active = 3;
   bool is_admin = 4;
+  // Only for active administrators in the private Platform observation.
+  string admin_email = 5;
+  string admin_phone = 6;
 }
 
 service CoreAccountDirectory {

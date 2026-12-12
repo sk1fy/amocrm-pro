@@ -1,0 +1,3 @@
+DROP TRIGGER remember_direct_widget_payment ON platform_lifecycle.terms;
+DROP FUNCTION platform_manager.remember_direct_widget_payment();
+DROP TABLE platform_manager.direct_widget_payments,platform_manager.partner_purchase_rejections;

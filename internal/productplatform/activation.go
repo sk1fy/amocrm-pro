@@ -29,6 +29,10 @@ func (s *LifecycleStore) activation(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
 	result, err := s.storeActivation(ctx, input)
+	if errors.Is(err, errInvalidPromo) {
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		return
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		w.WriteHeader(http.StatusNotFound)
 		return
@@ -77,12 +81,28 @@ func (s *LifecycleStore) storeActivation(ctx context.Context, input wire.Activat
 		return result, err
 	}
 	if c := input.Contact; c != nil {
-		_, err := tx.Exec(ctx, `
+		tag, err := tx.Exec(ctx, `
 			INSERT INTO platform_manager.installation_contacts(episode_id,amo_user_id,name,email,role,phone,consent_version)
 			VALUES($1,$2,$3,NULLIF($4,''),NULLIF($5,''),$6,$7) ON CONFLICT(episode_id) DO NOTHING`,
 			episode, c.UserID, c.Name, c.Email, c.Role, c.Phone, c.Consent)
 		if err != nil {
 			return result, err
+		}
+		if c.Promo != "" {
+			if tag.RowsAffected() == 0 {
+				var matched bool
+				err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM platform_manager.partner_redemptions WHERE episode_id=$1 AND code=$2)`, episode, normalizedPromo(c.Promo)).Scan(&matched)
+				if err != nil {
+					return result, err
+				}
+				if !matched {
+					return result, errInvalidPromo
+				}
+			} else if err = redeemPromo(ctx, tx, episode, c.Promo); err != nil {
+				return result, err
+			}
+			result.Activated = true
+			return result, tx.Commit(ctx)
 		}
 		_, err = tx.Exec(ctx, `
 			UPDATE platform_jobs.jobs SET available_at=statement_timestamp()

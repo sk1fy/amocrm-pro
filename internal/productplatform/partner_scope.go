@@ -1,0 +1,218 @@
+package productplatform
+
+import (
+	"context"
+	"encoding/json"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	wire "github.com/sk1fy/amocrm-pro/internal/platformlifecycle"
+)
+
+type partnerScope struct {
+	Observed      time.Time             `json:"observed_at"`
+	Products      []partnerProduct      `json:"products"`
+	Installations []partnerInstallation `json:"installations"`
+	Accounts      []json.RawMessage     `json:"accounts"`
+}
+type partnerProduct struct {
+	Category    string    `json:"category,omitempty"`
+	Description string    `json:"description,omitempty"`
+	ID          uuid.UUID `json:"id"`
+	Name        string    `json:"name"`
+	Tier        string    `json:"tier"`
+	Price       int64     `json:"price_rub,omitempty"`
+	Trial       *int      `json:"trial_days,omitempty"`
+	Install     string    `json:"install_url,omitempty"`
+	Instruction string    `json:"instruction_url,omitempty"`
+}
+
+type partnerInstallation struct {
+	ID        uuid.UUID  `json:"episode_id"`
+	Product   uuid.UUID  `json:"product_id"`
+	Account   string     `json:"account_id"`
+	Installed time.Time  `json:"installed_at"`
+	Until     *time.Time `json:"paid_until,omitempty"`
+	Status    string     `json:"status"`
+	Price     int64      `json:"price_rub,omitempty"`
+	Renewal   bool       `json:"renewal"`
+	Trial     bool       `json:"trial_available"`
+	Approval  bool       `json:"approval_required"`
+
+	account         uuid.UUID
+	version, period int64
+	source          string
+}
+
+// A quote without a tariff selector can only identify one flat annual tariff.
+// Never round a fractional ruble or treat a seat price as the total.
+func annualRub(options []productTariffOption) int64 {
+	var price int64
+	for _, o := range options {
+		if o.Months != 12 {
+			continue
+		}
+		if price != 0 || o.PerUser || o.PriceKopecks <= 0 || o.PriceKopecks%100 != 0 {
+			return 0
+		}
+		price = o.PriceKopecks / 100
+	}
+	return price
+}
+
+func partnerCatalog(ctx context.Context, tx pgx.Tx) ([]partnerProduct, error) {
+	rows, err := tx.Query(ctx, `SELECT p.id,p.display_name,p.line,r.rule,p.links,p.tariff_options,coalesce(copy.category,''),coalesce(copy.description,'')`+productFrom+`
+ LEFT JOIN platform_manager.partner_catalog_copy copy ON copy.product_code=p.code
+ WHERE p.availability='active' ORDER BY p.display_name,p.id`)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (partnerProduct, error) {
+		var p partnerProduct
+		var rule string
+		var links []productLink
+		var options []productTariffOption
+		if err := row.Scan(&p.ID, &p.Name, &p.Tier, &rule, &links, &options, &p.Category, &p.Description); err != nil {
+			return p, err
+		}
+		p.Trial = trialForRule(rule).Days
+		if p.Tier != "FREE" {
+			p.Price = annualRub(options)
+		}
+		for _, link := range links {
+			u, err := url.Parse(link.URL)
+			if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
+				continue
+			}
+			switch strings.ToLower(strings.TrimSpace(link.Label)) {
+			case "установка", "установить", "ссылка на установку", "install":
+				p.Install = link.URL
+			case "инструкция", "документация", "instruction":
+				p.Instruction = link.URL
+			}
+		}
+		return p, nil
+	})
+}
+
+const partnerFrom = `
+ FROM platform_manager.partner_installation_owners d
+ JOIN platform_lifecycle.products p ON p.id=d.product_id
+ LEFT JOIN platform_manager.account_profiles profile ON profile.account_id=d.account_id
+ WHERE d.partner_id=$1
+ AND profile.classification IS DISTINCT FROM 'Запрет работы'`
+
+func partnerInstallations(ctx context.Context, tx pgx.Tx, p partnerRequest) ([]partnerInstallation, error) {
+	rows, err := tx.Query(ctx, `SELECT d.id,d.product_id,d.amo_account_id::text,d.opened_at,d.account_id,
+ d.valid_until,coalesce(d.term_source,''),d.entitlement_version,d."authorization",
+ p.availability='active' AND p.line IN ('TOP','PRO'),p.tariff_options,
+ (SELECT package_until FROM platform_manager.subscription_terms s WHERE s.account_id=d.account_id AND s.product_id=d.product_id),
+ (SELECT max(version) FROM platform_manager.partner_extensions e WHERE e.account_id=d.account_id AND e.product_id=d.product_id AND e.action='purchase'),
+ (SELECT max(version) FROM platform_manager.partner_extensions e WHERE e.account_id=d.account_id AND e.product_id=d.product_id AND e.action='trial'),
+ (SELECT version FROM platform_manager.direct_widget_payments dp WHERE dp.account_id=d.account_id AND dp.product_id=d.product_id),
+ statement_timestamp()`+partnerFrom+`
+ AND ($2::uuid IS NULL OR d.id=$2) ORDER BY d.opened_at DESC,d.id LIMIT 10001`, p.Partner, commandUUID(p.Episode))
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (partnerInstallation, error) {
+		var x partnerInstallation
+		var auth string
+		var sellable *bool
+		var options []productTariffOption
+		var packageUntil *time.Time
+		var paid, trial, direct *int64
+		var now time.Time
+		if err := row.Scan(&x.ID, &x.Product, &x.Account, &x.Installed, &x.account, &x.Until, &x.source, &x.version, &auth,
+			&sellable, &options, &packageUntil, &paid, &trial, &direct, &now); err != nil {
+			return x, err
+		}
+		if paid != nil {
+			x.period = *paid
+		}
+		if direct != nil && *direct > x.period {
+			x.period = *direct
+			x.Approval = true
+		}
+		x.Renewal = x.period > 0
+		state := (accessProjection{until: x.Until, source: &x.source, packageUntil: packageUntil}).state(now)
+		x.Until = state.ValidUntil
+		switch {
+		case auth != "authorized":
+			x.Status = "Требуется авторизация"
+		case state.Source == "subscription":
+			x.Status = "Подписка"
+		case !state.Active:
+			x.Status = "Нет доступа"
+		case x.source == "own_trial":
+			x.Status = "Тест"
+		default:
+			x.Status = "Активен"
+		}
+		if sellable != nil && *sellable && auth == "authorized" && packageUntil == nil && x.version < wire.MaxPosition &&
+			(x.source == "" || (renewalTerm{Until: x.Until, Source: x.source}).renewable()) {
+			x.Trial = trial == nil || *trial < x.period
+			percentage := int64(50)
+			if x.Renewal {
+				percentage = 60
+			}
+			price := annualRub(options) * percentage
+			if price%100 == 0 {
+				x.Price = price / 100
+			}
+		}
+		return x, nil
+	})
+}
+
+func readPartnerScope(ctx context.Context, tx pgx.Tx, p partnerRequest) (partnerScope, error) {
+	var s partnerScope
+	if err := tx.QueryRow(ctx, "SELECT transaction_timestamp()").Scan(&s.Observed); err != nil {
+		return s, err
+	}
+	var err error
+	if s.Products, err = partnerCatalog(ctx, tx); err != nil {
+		return s, err
+	}
+	if s.Installations, err = partnerInstallations(ctx, tx, p); err != nil {
+		return s, err
+	}
+	if len(s.Installations) > managerSnapshotRows {
+		return s, errManagerQueryTooBroad
+	}
+	ids := make([]uuid.UUID, 0, len(s.Installations))
+	for _, x := range s.Installations {
+		ids = append(ids, x.account)
+	}
+	// A disclosure is committed with its audit evidence before any bytes leave
+	// Platform. Never return a raw user object, even when the roster gains fields.
+	rows, err := tx.Query(ctx, `WITH scoped AS MATERIALIZED (
+ SELECT a.account_id,a.amo_account_id,u.evidence_id,
+ jsonb_build_object('id',a.amo_account_id::text,'domain',coalesce(i.current_domain,''),'name',`+managerAccountName+`) ||
+ CASE WHEN $2 THEN jsonb_build_object('tariff',l.tariff,'amo_until',license_terms.ends_on,
+ 'subscription_reason',eligibility.reason,'subscription_available',eligibility.reason IS NULL,
+ 'users',u.active_count,'widgets',ARRAY(SELECT DISTINCT d.product_name FROM platform_manager.installation_directory d
+ WHERE d.account_id=a.account_id AND d.lifecycle='current' ORDER BY 1)) ELSE '{}'::jsonb END AS summary,
+ CASE WHEN $2 AND (`+rosterObservationState+`)='fresh' THEN
+ (SELECT jsonb_agg(jsonb_build_object('name',item->>'name',
+     'email',CASE WHEN u.admin_contact_evidence=u.evidence_id THEN u.admin_contacts->(item->>'id')->>'email' END,
+     'phone',CASE WHEN u.admin_contact_evidence=u.evidence_id THEN u.admin_contacts->(item->>'id')->>'phone' END)
+     ORDER BY item->>'name',item->>'id')
+ FROM jsonb_array_elements(u.roster) item
+ WHERE item->>'is_admin'='true' AND item->>'is_active'='true' AND item->>'name'<>'') END AS admins
+ FROM platform_manager.visible_accounts a `+accountObservationJoins+accountLicenseTermsJoins+partnerSubscriptionJoins+`
+ WHERE a.account_id=ANY($1)
+ ), audit AS (
+ INSERT INTO platform_manager.partner_admin_reads(request_id,partner_id,account_id,roster_evidence_id,admin_count)
+ SELECT $3,$5,account_id,evidence_id,jsonb_array_length(admins) FROM scoped WHERE admins IS NOT NULL
+ )
+ SELECT jsonb_strip_nulls(summary || jsonb_build_object('admins',admins)) FROM scoped ORDER BY amo_account_id`, ids, p.Pro, p.Request, p.Active, p.Partner)
+	if err != nil {
+		return s, err
+	}
+	s.Accounts, err = pgx.CollectRows(rows, pgx.RowTo[json.RawMessage])
+	return s, err
+}

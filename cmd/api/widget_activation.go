@@ -34,6 +34,7 @@ func registerWidgetActivation(router chi.Router, store *corelifecycle.Store, crm
 		w.Header().Set("Cache-Control", "no-store")
 		fail := func(status int, code string) { platformaccess.WriteError(w, r.Context(), status, code, 0) }
 		var input struct {
+			Promo   string `json:"promo_code"`
 			Phone   string `json:"phone"`
 			Name    string `json:"name"`
 			Consent string `json:"consent_version"`
@@ -92,7 +93,7 @@ func registerWidgetActivation(router chi.Router, store *corelifecycle.Store, crm
 			}
 			platformaccess.WriteJSON(w, http.StatusOK, result)
 		}
-		if result.Activated {
+		if result.Activated && input.Promo == "" {
 			confirmed()
 			return
 		}
@@ -112,8 +113,12 @@ func registerWidgetActivation(router chi.Router, store *corelifecycle.Store, crm
 			profile.Name = input.Name
 		}
 		request.Contact = &wire.ActivationContact{UserID: principal.UserID, Name: profile.Name, Role: profile.Role, Email: profile.Email,
-			Phone: input.Phone, Consent: input.Consent}
+			Phone: input.Phone, Consent: input.Consent, Promo: input.Promo}
 		result, err = client.Apply(r.Context(), request)
+		if errors.Is(err, corelifecycle.ErrInvalidPromo) {
+			fail(http.StatusUnprocessableEntity, "invalid_promo_code")
+			return
+		}
 		if err != nil || !result.Activated {
 			fail(http.StatusServiceUnavailable, "unavailable")
 			return

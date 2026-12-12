@@ -1,0 +1,2 @@
+DROP TABLE platform_manager.partner_admin_reads,platform_manager.partner_extensions;
+DROP INDEX platform_manager.activation_phone_episodes;

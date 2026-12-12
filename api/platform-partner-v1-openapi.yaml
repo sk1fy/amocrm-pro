@@ -1,0 +1,227 @@
+openapi: 3.1.0
+info:
+  title: Private partner portal API
+  version: 1.0.0
+security: [{managerBFF: []}]
+paths:
+  /internal/platform/v1/managers/partner/scope:
+    post:
+      operationId: readPartnerScope
+      parameters:
+        - {$ref: '#/components/parameters/Request'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - {$ref: '#/components/schemas/Identity'}
+                - properties:
+                    action: {const: read}
+                    active: {type: boolean, description: Verified positive cash portion of a widget payment within two months}
+              unevaluatedProperties: false
+      responses:
+        '200':
+          description: Current partner scope
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [observed_at, products, installations, accounts]
+                properties:
+                  observed_at: {type: string, format: date-time}
+                  products: {type: array, items: {$ref: '#/components/schemas/Product'}}
+                  installations: {type: array, items: {$ref: '#/components/schemas/Installation'}}
+                  accounts: {type: array, items: {$ref: '#/components/schemas/Account'}}
+        default: {$ref: '#/components/responses/Error'}
+  /internal/platform/v1/managers/partner/action:
+    post:
+      operationId: extendPartnerInstallation
+      description: Only HTTP 422 with purchase_rejected confirms a terminal order rejection. For any uncertain purchase outcome retry the original order with the same key.
+      parameters:
+        - {$ref: '#/components/parameters/Request'}
+        - {in: header, name: Idempotency-Key, required: true, description: Order UUID for purchases, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - {$ref: '#/components/schemas/Identity'}
+                - required: [episode_id]
+                  properties:
+                    episode_id: {type: string, format: uuid}
+                  oneOf:
+                    - properties:
+                        action: {const: trial}
+                    - required: [active]
+                      properties:
+                        action: {const: subscription}
+                        active: {type: boolean}
+                    - required: [order_id, price_rub]
+                      properties:
+                        action: {const: purchase}
+                        order_id: {type: string, format: uuid}
+                        price_rub: {type: integer, minimum: 1}
+                        approved: {type: boolean}
+              unevaluatedProperties: false
+      responses:
+        '200':
+          description: Recorded or replayed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok]
+                properties:
+                  ok: {const: true}
+        default: {$ref: '#/components/responses/Error'}
+  /internal/platform/v1/managers/partner/promos:
+    post:
+      operationId: partnerPromos
+      description: Only sync can update the partner registration. Read and mutations require the registered revision, phones and PRO expiry.
+      parameters:
+        - {in: header, name: Idempotency-Key, description: Required UUID for create and toggle. Reuse only with the same partner and mutation., schema: {type: string, format: uuid}}
+        - {$ref: '#/components/parameters/Request'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [partner_id, phones, revision, action]
+              additionalProperties: false
+              properties:
+                partner_id: {type: string, format: uuid}
+                phones: {$ref: '#/components/schemas/Identity/properties/phones'}
+                partner_name: {type: string, minLength: 1, maxLength: 200, description: Official display name for sync only. Required to assign a new partner client profile.}
+                revision: {type: string, format: date-time}
+                pro_until: {type: string, format: date-time}
+                action: {type: string, enum: [sync, read, create, toggle]}
+                code: {type: string, pattern: '^[a-zA-Z0-9-]{3,20}$'}
+                enabled: {type: boolean}
+              oneOf:
+                - properties: {action: {const: sync}, code: {not: {}}, enabled: {not: {}}}
+                - properties: {action: {const: read}, code: {not: {}}, enabled: {not: {}}, partner_name: {not: {}}}
+                - properties: {action: {const: create}, enabled: {not: {}}, partner_name: {not: {}}}
+                  required: [code]
+                - properties: {action: {const: toggle}, partner_name: {not: {}}}
+                  required: [code, enabled]
+      responses:
+        '200':
+          description: Read returns owned codes and new referrals. Sync, create and toggle return two empty arrays.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [promos, clients]
+                properties:
+                  promos: {type: array, items: {$ref: '#/components/schemas/Promo'}}
+                  clients: {type: array, items: {$ref: '#/components/schemas/Client'}}
+        default: {$ref: '#/components/responses/Error'}
+components:
+  securitySchemes:
+    managerBFF: {type: mutualTLS, description: 'spiffe://amocrm-pro/manager-bff'}
+  parameters:
+    Request: {name: X-Request-ID, in: header, required: true, schema: {type: string, format: uuid}}
+  responses:
+    Error:
+      description: Manager error envelope
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error]
+            properties:
+              error:
+                type: object
+                required: [code, message, request_id, retryable]
+                properties:
+                  code: {type: string}
+                  message: {type: string}
+                  request_id: {type: string, format: uuid}
+                  retryable: {type: boolean}
+                  retry_after_seconds: {type: integer}
+  schemas:
+    Identity:
+      type: object
+      required: [partner_id, phones, pro, action]
+      properties:
+        partner_id: {type: string, format: uuid}
+        phones:
+          type: array
+          uniqueItems: true
+          minItems: 1
+          maxItems: 4
+          items: {type: string, pattern: '^\+[1-9][0-9]{7,14}$'}
+        pro: {type: boolean}
+        action: {type: string}
+    Product:
+      type: object
+      required: [id, name, tier]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}
+        tier: {type: string, enum: [TOP, PRO, FREE]}
+        category: {type: string, maxLength: 100}
+        description: {type: string, maxLength: 512}
+        price_rub: {type: integer, minimum: 1}
+        trial_days: {type: integer}
+        install_url: {type: string, format: uri}
+        instruction_url: {type: string, format: uri}
+    Installation:
+      type: object
+      required: [episode_id, product_id, account_id, installed_at, status, renewal, trial_available, approval_required]
+      properties:
+        episode_id: {type: string, format: uuid}
+        product_id: {type: string, format: uuid}
+        account_id: {type: string}
+        installed_at: {type: string, format: date-time}
+        paid_until: {type: string, format: date-time}
+        price_rub: {type: integer, minimum: 1}
+        status: {type: string}
+        renewal: {type: boolean}
+        trial_available: {type: boolean}
+        approval_required: {type: boolean}
+    Account:
+      type: object
+      required: [id, domain]
+      properties:
+        id: {type: string}
+        domain: {type: string}
+        name: {type: string}
+        tariff: {type: string}
+        amo_until: {type: string, format: date}
+        users: {type: integer}
+        admins:
+          type: array
+          items:
+            type: object
+            required: [name]
+            properties:
+              name: {type: string}
+              email: {type: string, maxLength: 320}
+              phone: {type: string, pattern: '^\+[1-9][0-9]{7,14}$'}
+        widgets: {type: array, items: {type: string}}
+        subscription_available: {type: boolean}
+        subscription_reason: {type: string}
+    Promo:
+      type: object
+      required: [code, created_at, enabled, accounts, clients]
+      properties:
+        code: {type: string}
+        created_at: {type: string, format: date-time}
+        enabled: {type: boolean}
+        accounts: {type: integer}
+        clients: {type: integer}
+    Client:
+      type: object
+      required: [created_at, name, phone, account_id, domain, widget, code]
+      properties:
+        created_at: {type: string, format: date-time}
+        name: {type: string}
+        phone: {type: string}
+        account_id: {type: string}
+        domain: {type: string}
+        widget: {type: string}
+        code: {type: string}
