@@ -102,9 +102,9 @@ func TestServiceBacklogCollectorExactCountsAndOldestReady(t *testing.T) {
 			t.Fatalf("families=%d", len(families))
 		}
 		for _, family := range families {
-			wantSeries := 16
+			wantSeries := 21
 			if family.GetName() == "amocrm_jobs_service_oldest_ready_seconds" {
-				wantSeries = 4
+				wantSeries = 5
 			}
 			if len(family.Metric) != wantSeries {
 				t.Fatalf("%s series=%d", family.GetName(), len(family.Metric))

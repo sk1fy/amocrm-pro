@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/sk1fy/amocrm-pro/internal/integration/amocrm"
 	"github.com/sk1fy/amocrm-pro/internal/jobs"
 	"github.com/sk1fy/amocrm-pro/internal/oauth"
@@ -68,7 +69,7 @@ func TestWidgetDisconnectAppearsInManagerInstallations(t *testing.T) {
 	store.SetInstallPolicy(func(context.Context, uuid.UUID) (bool, error) { return true, nil })
 	handler := oauth.NewDisconnectHandler(store)
 	inbox := productplatform.NewLifecycleStore(writer)
-	for index, code := range []string{"rkrs_compact_fields", "rkrs_client_avatar"} {
+	for index, code := range []string{"rkrs_compact_fields", "rkrs_client_avatar", "rkrs_dynamic_fields"} {
 		t.Run(code, func(t *testing.T) {
 			const secret = "synthetic-disconnect-test-secret"
 			client := uuid.NewString()
@@ -124,6 +125,10 @@ func TestWidgetDisconnectAppearsInManagerInstallations(t *testing.T) {
 					t.Fatalf("disconnect status = %d, want %d", w.Code, want)
 				}
 			}
+			known := client
+			client = uuid.NewString()
+			send(signature, http.StatusForbidden)
+			client = known
 			send(hex.EncodeToString(make([]byte, sha256.Size)), http.StatusForbidden)
 			assertCount(t, ctx, core, 0, `SELECT count(*) FROM jobs WHERE installation_id=$1 AND type=$2`, installation.ID, oauth.DisconnectJobType)
 			send(signature, http.StatusAccepted)
@@ -140,14 +145,51 @@ func TestWidgetDisconnectAppearsInManagerInstallations(t *testing.T) {
 			}
 
 			stale := jobForSequence("1")
+			// A dead attempt must be observable even after restarting the worker.
+			// A subsequent authorization makes the old warning obsolete.
+			reviewCount := func(want float64) {
+				t.Helper()
+				collector, err := jobs.NewServiceBacklogCollector(core, 3*time.Second)
+				require(t, err)
+				registry := prometheus.NewRegistry()
+				registry.MustRegister(collector)
+				families, err := registry.Gather()
+				require(t, err)
+				for _, family := range families {
+					if family.GetName() != "amocrm_jobs_service_backlog" {
+						continue
+					}
+					for _, metric := range family.Metric {
+						for _, label := range metric.Label {
+							if label.GetName() == "kind" && label.GetValue() == "review" {
+								if n := metric.GetGauge().GetValue(); n != want {
+									t.Fatalf("unresolved disconnects: %v, want %v", n, want)
+								}
+								return
+							}
+						}
+					}
+				}
+				t.Fatal("missing disconnect review metric")
+			}
+			_, err = core.Exec(ctx, `UPDATE jobs SET status='dead',attempts=max_attempts,finished_at=now() WHERE id=$1`, stale.ID)
+			require(t, err)
+			reviewCount(1)
 			save()
+			reviewCount(0)
 			deliver(2)
 			denied := &amocrm.APIError{Kind: amocrm.ErrorUnauthorized, StatusCode: http.StatusUnauthorized}
 			revoked := &amocrm.APIError{Kind: amocrm.ErrorValidation, StatusCode: http.StatusBadRequest, InvalidRefreshToken: true}
+			if code == "rkrs_dynamic_fields" {
+				revoked = &amocrm.APIError{Kind: amocrm.ErrorUnauthorized, StatusCode: 401, InvalidRefreshToken: true}
+			}
 			worker := oauth.NewDisconnectJobHandler(store, disconnectGateway{
 				account: accountID, probeErr: denied, refreshErr: revoked,
 			})
-			_, err = worker(ctx, stale)
+			outcome, err := worker(ctx, stale)
+			if string(outcome) != `{"outcome":"superseded"}` {
+				t.Fatalf("unexpected disconnect outcome %s (%v)", outcome, err)
+			}
 			require(t, err)
 			assertCount(t, ctx, core, 0, `SELECT count(*) FROM platform_lifecycle_ledger WHERE installation_id=$1
 				AND reason='amo_disconnect_confirmed'`, installation.ID)
@@ -156,7 +198,10 @@ func TestWidgetDisconnectAppearsInManagerInstallations(t *testing.T) {
 			job := jobForSequence("2")
 			healthy := oauth.NewDisconnectJobHandler(store, disconnectGateway{account: accountID})
 			job.Attempts = 4
-			_, err = healthy(ctx, job)
+			outcome, err = healthy(ctx, job)
+			if string(outcome) != `{"outcome":"access_retained"}` {
+				t.Fatalf("unexpected disconnect outcome %s (%v)", outcome, err)
+			}
 			require(t, err)
 			assertCount(t, ctx, owner, 1, `SELECT count(*) FROM platform_manager.installation_directory
 				WHERE installation_id=$1 AND closed_at IS NULL`, installation.ID)
@@ -252,10 +297,18 @@ func TestWidgetDisconnectAppearsInManagerInstallations(t *testing.T) {
 				worker = oauth.NewDisconnectJobHandler(store, disconnectGateway{account: accountID, refreshErr: invalid})
 			}
 
-			_, err = worker(ctx, job)
+			outcome, err = worker(ctx, job)
+			if string(outcome) != `{"outcome":"confirmed"}` {
+				t.Fatalf("unexpected disconnect outcome %s (%v)", outcome, err)
+			}
 			require(t, err)
-			_, err = worker(ctx, job)
+			replayed, err := worker(ctx, job)
 			require(t, err)
+			if !bytes.Equal(replayed, outcome) {
+				t.Fatalf("replay changed outcome: %s", replayed)
+			}
+			send(signature, http.StatusAccepted)
+			deliver(removalSequence)
 			deliver(removalSequence)
 			var removedAt time.Time
 			require(t, owner.QueryRow(ctx, `SELECT closed_at FROM platform_manager.installation_directory

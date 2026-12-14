@@ -9,6 +9,14 @@ groups:
 
   - name: activity-pilot.alerts
     rules:
+      - alert: WidgetDisconnectNeedsReview
+        expr: max(amocrm_jobs_service_backlog{service="oauth-disconnect",kind="review"}) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: Widget disconnect verification exhausted its retries
+          description: Check oauth.disconnect jobs and subsequent OAuth history before reconciliation. See docs/runbooks/platform-v1.md.
+
       - alert: CRMEventsStuckCollection
         expr: |
           crm_events_metrics_up == 1

@@ -27,48 +27,58 @@ func (s *Store) DisconnectSuperseded(ctx context.Context, id uuid.UUID, sequence
 	return superseded, err
 }
 
+// A worker can lose its lease after committing the event but before completing
+// the queue entry. Preserve the original outcome when that job is reclaimed.
+func (s *Store) DisconnectRecorded(ctx context.Context, id, evidence uuid.UUID) (bool, error) {
+	var recorded bool
+	err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM platform_lifecycle_ledger
+        WHERE installation_id=$1 AND evidence_id=$2 AND reason='amo_disconnect_confirmed')`, id, evidence).Scan(&recorded)
+	return recorded, err
+}
+
 // ConfirmDisconnect closes the same installation in Core and Platform's
 // lifecycle ledger, only if the credential denied by amoCRM is still current.
-func (s *Store) ConfirmDisconnect(ctx context.Context, id uuid.UUID, sequence, tokenVersion int64, evidence uuid.UUID, receivedAt time.Time) error {
+func (s *Store) ConfirmDisconnect(ctx context.Context, id uuid.UUID, sequence, tokenVersion int64, evidence uuid.UUID, receivedAt time.Time) (bool, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	i, err := LockInstallation(ctx, tx, id)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	var superseded bool
 	if err = tx.QueryRow(ctx, disconnectSupersededSQL, id, sequence).Scan(&superseded); err != nil || superseded {
-		return err
+		return false, err
 	}
 	var currentVersion int64
 	var leaseHeld bool
 	err = tx.QueryRow(ctx, `SELECT token_version,lease_token IS NOT NULL AND lease_until>now()
 		FROM oauth_credentials WHERE installation_id=$1 FOR UPDATE`, id).Scan(&currentVersion, &leaseHeld)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if currentVersion != tokenVersion || leaseHeld {
-		return errors.New("OAuth credential changed during disconnect verification")
+		return false, errors.New("OAuth credential changed during disconnect verification")
 	}
 	c, err := readCursor(ctx, tx, id)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if _, err = tx.Exec(ctx, `UPDATE installations SET status='uninstalled',
 		webhook_status='disabled',webhook_key_hash=NULL,webhook_key_ciphertext=NULL,
 		webhook_key_key_version=NULL,webhook_last_error=NULL WHERE id=$1`, id); err != nil {
-		return err
+		return false, err
 	}
 	c.closed = true
 	if err = s.appendAt(ctx, tx, i, c, wire.Uninstalled, "", "core_uninstall", evidence, "amo_disconnect_confirmed", receivedAt); err != nil {
-		return err
+		return false, err
 	}
-	return tx.Commit(ctx)
+	err = tx.Commit(ctx)
+	return err == nil, err
 }
