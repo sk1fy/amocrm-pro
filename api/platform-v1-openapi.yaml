@@ -127,12 +127,13 @@ paths:
               additionalProperties: false
               required: [phone, consent_version]
               properties:
+                episode: {type: string, description: Echo the pending activation scope returned by GET. Optional for legacy widgets.}
                 phone: {type: string, maxLength: 48}
                 name:
                   type: string
                   minLength: 1
                   maxLength: 512
-                  description: Required for rkrs_compact_fields, rkrs_client_avatar and rkrs_advanced_fields. Taken from the activation form and shown as the installation contact name.
+                  description: Required for rkrs_compact_fields, rkrs_client_avatar, rkrs_dynamic_fields and rkrs_advanced_fields. Taken from the activation form and shown as the installation contact name.
                 promo_code: {type: string, pattern: '^[A-Za-z0-9-]{3,20}$'}
                 consent_version: {type: string, enum: [contact-v1]}
       responses:
@@ -146,6 +147,7 @@ paths:
         '403': {$ref: '#/components/responses/Error403'}
         '404': {$ref: '#/components/responses/Error404'}
         '429': {$ref: '#/components/responses/Error429'}
+        '409': {description: The installation or OAuth authorization changed. Obtain fresh consent.}
         '422': {description: Invalid or unavailable partner promo code.}
         '503': {$ref: '#/components/responses/Error503'}
   /internal/platform/v1/activation:
@@ -2619,6 +2621,7 @@ components:
       required: [activated]
       properties:
         activated: {type: boolean}
+        episode: {type: string, description: Opaque scope for a pending widget activation.}
         profile:
           type: object
           additionalProperties: false

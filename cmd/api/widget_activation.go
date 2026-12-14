@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -34,6 +35,7 @@ func registerWidgetActivation(router chi.Router, store *corelifecycle.Store, crm
 		w.Header().Set("Cache-Control", "no-store")
 		fail := func(status int, code string) { platformaccess.WriteError(w, r.Context(), status, code, 0) }
 		var input struct {
+			Episode string `json:"episode"`
 			Promo   string `json:"promo_code"`
 			Phone   string `json:"phone"`
 			Name    string `json:"name"`
@@ -63,6 +65,13 @@ func registerWidgetActivation(router chi.Router, store *corelifecycle.Store, crm
 		}
 		if err != nil {
 			fail(http.StatusServiceUnavailable, "unavailable")
+			return
+		}
+		// Older packages omit the episode. New forms echo the scope of their GET
+		// so consent cannot cross a reinstall or a concurrent OAuth callback.
+		episode := fmt.Sprintf("%s.%d.%d", scope.Installation, scope.Generation, scope.AuthorizationSequence)
+		if input.Episode != "" && input.Episode != episode {
+			fail(http.StatusConflict, "activation_changed")
 			return
 		}
 		formName := requiresActivationName(scope.Product)
@@ -105,8 +114,9 @@ func registerWidgetActivation(router chi.Router, store *corelifecycle.Store, crm
 		if r.Method == http.MethodGet {
 			platformaccess.WriteJSON(w, http.StatusOK, struct {
 				Activated bool                     `json:"activated"`
+				Episode   string                   `json:"episode"`
 				Profile   amocrm.ActivationProfile `json:"profile"`
-			}{Profile: profile})
+			}{Profile: profile, Episode: episode})
 			return
 		}
 		if formName {

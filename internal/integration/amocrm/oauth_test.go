@@ -17,6 +17,10 @@ func TestOAuthRefreshReportsExplicitInvalidGrant(t *testing.T) {
 		want   bool
 	}{
 		{"invalid grant", http.StatusBadRequest, `{"error":"invalid_grant"}`, true},
+		{"unauthorized grant", 401, `{"error":"invalid_grant"}`, true},
+		{"wrong client", 401, `{"error":"invalid_client"}`, false},
+		{"ambiguous", 401, `{"error":"invalid_grant"}{}`, false},
+		{"provider failure", 503, `{"error":"invalid_grant"}`, false},
 		{"invalid request", http.StatusBadRequest, `{"error":"invalid_request"}`, false},
 		{"unstructured failure", http.StatusBadRequest, "upstream error", false},
 		{"possibly consumed refresh token", http.StatusUnauthorized,

@@ -134,7 +134,7 @@ func (c *OAuthClient) requestToken(ctx context.Context, accountDomain string, pa
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		apiErr := classifyResponse(response.StatusCode, response.Header, time.Now())
-		if payload["grant_type"] == "refresh_token" && apiErr.Kind == ErrorValidation {
+		if payload["grant_type"] == "refresh_token" && (apiErr.Kind == ErrorValidation || apiErr.Kind == ErrorUnauthorized) {
 			var problem struct {
 				Code string `json:"error"`
 			}

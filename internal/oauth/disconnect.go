@@ -67,7 +67,7 @@ func (s *Store) enqueueDisconnect(ctx context.Context, client uuid.UUID, account
 		FROM integrations g
 		JOIN installations i ON i.integration_id=g.id AND i.account_id=$2
 		JOIN platform_lifecycle_integrations m ON m.integration_id=g.id AND m.product_code=g.code
-		WHERE g.client_id=$1 AND g.code IN ('rkrs_compact_fields','rkrs_client_avatar')
+		WHERE g.client_id=$1 AND g.code IN ('rkrs_compact_fields','rkrs_client_avatar','rkrs_dynamic_fields')
 		FOR SHARE OF g`, client.String(), account).Scan(&integration, &installation, &encrypted, &keyVersion)
 	if err != nil {
 		return err
@@ -132,12 +132,25 @@ func NewDisconnectJobHandler(store *Store, gateway OAuthGateway) jobs.Handler {
 		}
 		id := *job.InstallationID
 		superseded, err := lifecycle.DisconnectSuperseded(ctx, id, signal.Sequence)
-		if err != nil || superseded {
+		if err != nil {
 			return nil, err
+		}
+		priorOutcome := func() (json.RawMessage, error) {
+			recorded, err := lifecycle.DisconnectRecorded(ctx, id, job.ID)
+			if err != nil {
+				return nil, err
+			}
+			if recorded {
+				return json.RawMessage(`{"outcome":"confirmed"}`), nil
+			}
+			return json.RawMessage(`{"outcome":"superseded"}`), nil
+		}
+		if superseded {
+			return priorOutcome()
 		}
 		observed, err := tokens.load(ctx, tokens.pool, id, false)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, nil
+			return nil, jobs.Retryable("disconnect_missing_credentials", 0, err)
 		}
 		if err != nil {
 			return nil, err
@@ -163,7 +176,17 @@ func NewDisconnectJobHandler(store *Store, gateway OAuthGateway) jobs.Handler {
 		}
 		if err != nil {
 			if errors.As(err, &api) && api.InvalidRefreshToken {
-				return nil, lifecycle.ConfirmDisconnect(ctx, id, signal.Sequence, version, job.ID, job.CreatedAt)
+				closed, err := lifecycle.ConfirmDisconnect(ctx, id, signal.Sequence, version, job.ID, job.CreatedAt)
+				if err != nil {
+					return nil, err
+				}
+				if !closed {
+					return priorOutcome()
+				}
+				return json.RawMessage(`{"outcome":"confirmed"}`), nil
+			}
+			if errors.As(err, &api) && (api.Kind == amocrm.ErrorUnauthorized || api.Kind == amocrm.ErrorValidation) {
+				return nil, jobs.Retryable("disconnect_unconfirmed", 0, err)
 			}
 			return nil, err
 		}
@@ -172,7 +195,7 @@ func NewDisconnectJobHandler(store *Store, gateway OAuthGateway) jobs.Handler {
 			return nil, jobs.Retryable("disconnect_not_yet_visible", 10*time.Second,
 				errors.New("amoCRM still accepts the current OAuth grant"))
 		}
-		return nil, nil
+		return json.RawMessage(`{"outcome":"access_retained"}`), nil
 	}
 }
 

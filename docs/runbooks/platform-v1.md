@@ -287,7 +287,7 @@ DATABASE_URL="$CORE_OPERATOR_DSN" platform-lifecycle bootstrap-core pilot.json
   повторного списка. Повторный reconcile использует реестр URL и
   текущий ключ. Историю с неизвестным прежним ключом сверяйте вручную.
 
-## Отключение «Удобных полей» и «Аватара в imBox» в amoCRM
+## Отключение «Удобных полей», «Аватара в imBox» и «Динамических полей» в amoCRM
 
 После выпуска Core API и worker укажите
 `https://core.rkrs.ru/oauth/amocrm/disconnect` в поле «Ссылка для хука об
@@ -299,13 +299,38 @@ DATABASE_URL="$CORE_OPERATOR_DSN" platform-lifecycle bootstrap-core pilot.json
 подтверждения отзыва доступа Core передаст в Platform событие удаления.
 В кабинете менеджеров откройте «Установки» → «Подробнее» и сверьте поле
 «Удалена» со временем приёма хука. Повторная установка открывает новый
-эпизод. Повторите проверку для второго виджета.
+эпизод. Повторите проверку для остальных виджетов.
 
 При ответе `401` Core пробует обновить токен. Дата удаления
 записывается после явного отказа в обновлении актуального refresh-токена.
 Хук, полученный во время проверки, сохраняется для следующей проверки.
 Для диагностики проверьте задачу `oauth.disconnect` и доставку
 `platform.lifecycle_delivery` в Core.
+
+Проверьте поле `result.outcome` завершённой задачи. Значение `confirmed`
+означает, что Core закрыл установку. При `superseded` сигнал устарел,
+при `access_retained` amoCRM подтвердила доступ. Для старых задач без
+результата проверяйте запись `amo_disconnect_confirmed` в журнале.
+Ответ 401 без явного `invalid_grant` при обновлении не доказывает отзыв.
+
+При срабатывании `WidgetDisconnectNeedsReview` (правило требует подключения
+к Prometheus worker) проверьте исчерпанные попытки без вывода данных OAuth.
+
+```sql
+SELECT j.id, j.created_at, g.code, i.status, c.closed, c.authorization_sequence,
+       j.resource_id AS signal_sequence
+FROM jobs j JOIN installations i ON i.id = j.installation_id
+JOIN integrations g ON g.id = i.integration_id
+JOIN platform_lifecycle_cursors c ON c.installation_id = i.id
+WHERE j.type = 'oauth.disconnect' AND j.status = 'dead'
+ORDER BY j.created_at DESC LIMIT 50;
+```
+
+Если курсор закрыт или номер новой авторизации выше номера сигнала,
+не повторяйте задачу. Иначе сверьте действующие права в amoCRM и настройки
+клиента. После устранения причины дождитесь нового подписанного сигнала
+или согласуйте повтор проверки текущей установки с владельцем. Не меняйте
+статус установки и не создавайте событие удаления вручную.
 
 ## Включить пилот access
 

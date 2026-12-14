@@ -22,6 +22,7 @@ func metricJobServices() map[string]string {
 	for _, jobType := range []string{"webhook.parse", "webhook.process_event", "webhook.reconcile"} {
 		result[jobType] = "platform"
 	}
+	result["oauth.disconnect"] = "oauth-disconnect"
 	return result
 }
 
@@ -33,6 +34,8 @@ func metricService(jobType string) string {
 		return service
 	}
 	switch jobType {
+	case "oauth.disconnect":
+		return "oauth-disconnect"
 	case "webhook.parse", "webhook.process_event", "webhook.reconcile":
 		return "platform"
 	}
@@ -87,6 +90,7 @@ func (c *ServiceBacklogCollector) Collect(out chan<- prometheus.Metric) {
 		return
 	}
 	type counts struct {
+		Review     int64   `json:"review"`
 		Ready      int64   `json:"ready"`
 		Scheduled  int64   `json:"scheduled"`
 		Processing int64   `json:"processing"`
@@ -100,6 +104,9 @@ func (c *ServiceBacklogCollector) Collect(out chan<- prometheus.Metric) {
 	}
 	for _, service := range c.services {
 		value := values[service]
+		if service == "oauth-disconnect" {
+			out <- prometheus.MustNewConstMetric(c.backlog, prometheus.GaugeValue, float64(value.Review), service, "review")
+		}
 		for _, kind := range []struct {
 			name  string
 			count int64
@@ -121,5 +128,19 @@ WITH grouped AS (
             WHERE status IN ('queued','retry') AND attempts<max_attempts AND run_after<=statement_timestamp()))),0) AS oldest
     FROM jobs WHERE status IN ('queued','retry','processing')
     GROUP BY COALESCE($1::jsonb ->> type, 'other')
+), review AS (
+    SELECT count(*) AS review FROM jobs j
+    JOIN platform_lifecycle_cursors c ON c.installation_id=j.installation_id
+    WHERE j.type='oauth.disconnect' AND j.status='dead' AND NOT c.closed
+      AND NOT EXISTS (SELECT FROM platform_lifecycle_ledger l WHERE l.installation_id=j.installation_id
+          AND l.sequence > CASE WHEN j.resource_id ~ '^[0-9]{1,16}$' THEN j.resource_id::bigint ELSE 0 END AND l.reason IN ('oauth_insert','oauth_upsert'))
+      AND NOT EXISTS (SELECT FROM jobs newer WHERE newer.installation_id=j.installation_id
+          AND newer.type=j.type AND newer.created_at>j.created_at AND newer.status='completed'
+          AND newer.result->>'outcome' IN ('confirmed','access_retained'))
+), report AS (
+    SELECT grouped.*,0 AS review FROM grouped WHERE service<>'oauth-disconnect'
+    UNION ALL
+    SELECT 'oauth-disconnect',ready,scheduled,processing,expired,oldest,review.review
+    FROM review LEFT JOIN grouped ON grouped.service='oauth-disconnect'
 )
-SELECT COALESCE(jsonb_object_agg(service,to_jsonb(grouped)-'service'),'{}'::jsonb) FROM grouped`
+SELECT COALESCE(jsonb_object_agg(service,to_jsonb(report)-'service'),'{}'::jsonb) FROM report`
