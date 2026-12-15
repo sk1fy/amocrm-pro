@@ -81,6 +81,15 @@ func TestPlatformPartnerPortal(t *testing.T) {
 	}
 	syncPlan(other, revision, "+79991234568")
 	syncPlan(primary, revision, "+79991234567")
+	for id, phone := range map[uuid.UUID]string{primary: "+79991234567", other: "+79991234568"} {
+		prev := body
+		body = map[string]any{"partner_id": id, "revision": revision, "pro_until": revision.Add(time.Hour), "action": "read", "phones": []string{phone}}
+		direct := call(manager, "promos", uuid.Nil, 200)
+		if bytes.Contains(direct, []byte("Contact")) != (id == primary) || bytes.Contains(direct, []byte("+79991234568")) {
+			t.Fatalf("wrong phone attribution: %s", direct)
+		}
+		body = prev
+	}
 	read := func() partnerScope { return managerJSON[partnerScope](t, call(manager, "scope", uuid.Nil, 200)) }
 	if scope := read(); len(scope.Accounts)+len(scope.Installations) != 0 {
 		t.Fatal("old contact still linked")
@@ -90,6 +99,9 @@ func TestPlatformPartnerPortal(t *testing.T) {
 	if len(scope.Accounts) != 1 || len(scope.Installations) != 1 || len(scope.Products) != 1 || scope.Products[0].Install == "" || bytes.Contains(scope.Accounts[0], []byte("admins")) || bytes.Contains(scope.Accounts[0], []byte("widgets")) {
 		t.Fatalf("base scope: %+v", scope)
 	}
+	if bytes.Contains(scope.Accounts[0], []byte("inventory")) {
+		t.Fatal("inventory exposed without PRO")
+	}
 	if scope.Products[0].Category != "Аналитика" || scope.Products[0].Description != "Описание для партнёра" {
 		t.Fatal("missing publication copy")
 	}
@@ -97,9 +109,64 @@ func TestPlatformPartnerPortal(t *testing.T) {
 	if x.Price != 5000 || !x.Trial || x.Until == nil {
 		t.Fatalf("quote: %+v", x)
 	}
+	_, err = owner.Exec(ctx, `INSERT INTO platform_manager.amo_market_facts
+ (account_id,code,name,mark,active,first_seen_at,observed_at,source_epoch)
+ SELECT id,'demo-previous','Former widget','unknown',false,now()-interval '2 days',now(),'test'
+ FROM platform_lifecycle.accounts WHERE amo_account_id=9007199254740993`)
+	mustManager(t, err)
+	body["include_admins"] = true
+	base := read().Accounts[0]
+	if !bytes.Contains(base, []byte("visible@example.invalid")) || !bytes.Contains(base, []byte("+70000000000")) ||
+		bytes.Contains(base, []byte("Secret")) || bytes.Contains(base, []byte("Disabled")) ||
+		bytes.Contains(base, []byte("inventory")) || bytes.Contains(base, []byte("users")) || bytes.Contains(base, []byte("widgets")) {
+		t.Fatal("unexpected administrator or PRO data in ordinary partner scope")
+	}
+	delete(body, "include_admins")
 	body["pro"] = true
+	body["inventory_snapshot"] = true
+	snapshot := read().Accounts[0]
+	if bytes.Contains(snapshot, []byte("admins")) || !bytes.Contains(snapshot, []byte(`"name":"Former widget"`)) ||
+		!bytes.Contains(snapshot, []byte(`"inventory_stale":true`)) || !bytes.Contains(snapshot, []byte(`"has_widget_source"`)) {
+		t.Fatal("invalid background inventory")
+	}
+	_, err = owner.Exec(ctx, `INSERT INTO platform_manager.amo_market_outbox(account_id,position,observed_at,snapshot)
+ SELECT id,nextval('platform_manager.amo_market_snapshot_position'),now()-interval '1 day','{}'
+ FROM platform_lifecycle.accounts WHERE amo_account_id=9007199254740993
+ ON CONFLICT(account_id) DO UPDATE SET observed_at=excluded.observed_at`)
+	mustManager(t, err)
+	if !bytes.Contains(read().Accounts[0], []byte(`"inventory_stale":true`)) {
+		t.Fatal("yesterday's inventory presented as current")
+	}
+	_, err = owner.Exec(ctx, `UPDATE platform_manager.amo_market_outbox SET observed_at=now()
+ WHERE account_id=(SELECT id FROM platform_lifecycle.accounts WHERE amo_account_id=9007199254740993)`)
+	mustManager(t, err)
+	if !bytes.Contains(read().Accounts[0], []byte(`"inventory_stale":false`)) {
+		t.Fatal("fresh inventory still stale")
+	}
+	delete(body, "inventory_snapshot")
 	data := read().Accounts[0]
-	if !bytes.Contains(data, []byte("Visible")) || bytes.Contains(data, []byte("Secret")) || bytes.Contains(data, []byte("Disabled")) {
+	var details struct {
+		Inventory []struct {
+			Name    string     `json:"name"`
+			Active  bool       `json:"active"`
+			First   time.Time  `json:"first_seen_at"`
+			Removed *time.Time `json:"removal_observed_at"`
+		} `json:"inventory"`
+	}
+	mustManager(t, json.Unmarshal(data, &details))
+	var currentWidget, former bool
+	for _, widget := range details.Inventory {
+		if widget.Active {
+			currentWidget = !widget.First.IsZero() && widget.Removed == nil
+		}
+		if widget.Name == "Former widget" {
+			former = !widget.Active && widget.Removed != nil && widget.Removed.Sub(widget.First) == 48*time.Hour
+		}
+	}
+	if !currentWidget || !former {
+		t.Fatal("invalid dates for current or previously observed widget")
+	}
+	if !bytes.Contains(data, []byte("Former widget")) || !bytes.Contains(data, []byte("Visible")) || bytes.Contains(data, []byte("Secret")) || bytes.Contains(data, []byte("Disabled")) {
 		t.Fatalf("admin scope: %s", data)
 	}
 	if !bytes.Contains(data, []byte("visible@example.invalid")) || !bytes.Contains(data, []byte("+70000000000")) || bytes.Count(data, []byte("example.invalid")) != 1 {
@@ -107,14 +174,18 @@ func TestPlatformPartnerPortal(t *testing.T) {
 	}
 	var count int
 	mustManager(t, owner.QueryRow(ctx, `SELECT count(*) FROM platform_manager.partner_admin_reads WHERE partner_id=$1 AND admin_count=1`, body["partner_id"]).Scan(&count))
-	if count != 1 {
-		t.Fatal("missing disclosure audit")
+	if count != 2 {
+		t.Fatal("expected one disclosure audit for each interactive scope")
 	}
 	_, err = owner.Exec(ctx, `UPDATE platform_manager.account_rosters SET failure_code='stale'`)
 	mustManager(t, err)
-	if bytes.Contains(read().Accounts[0], []byte("admins")) {
-		t.Fatal("stale roster disclosed administrator data")
+	for _, pro := range []bool{false, true} {
+		body["pro"], body["include_admins"] = pro, !pro
+		if bytes.Contains(read().Accounts[0], []byte("admins")) {
+			t.Fatal("stale roster disclosed administrator data")
+		}
 	}
+	delete(body, "include_admins")
 	_, err = owner.Exec(ctx, `UPDATE platform_manager.account_rosters SET failure_code=NULL,evidence_id=gen_random_uuid()`)
 	mustManager(t, err)
 	if bytes.Contains(read().Accounts[0], []byte("example.invalid")) {
@@ -175,6 +246,19 @@ func TestPlatformPartnerPortal(t *testing.T) {
 	call(manager, "action", grantKey, 422)
 	body["pro"], body["action"] = true, "read"
 	delete(body, "episode_id")
+	for _, pro := range []bool{false, true} {
+		body["pro"] = pro
+		var account struct {
+			History []struct {
+				Channel string `json:"renewal_channel"`
+				Months  int    `json:"duration_months"`
+			} `json:"license_history"`
+		}
+		mustManager(t, json.Unmarshal(read().Accounts[0], &account))
+		if len(account.History) != 1 || account.History[0].Channel != "partner" || account.History[0].Months != 7 {
+			t.Fatalf("missing license history for pro=%v", pro)
+		}
+	}
 	if !bytes.Contains(read().Accounts[0], []byte(`"subscription_available":true`)) {
 		t.Fatal("partner grant not available")
 	}
@@ -378,7 +462,7 @@ func TestPlatformPartnerFreePromo(t *testing.T) {
 	defer owner.Close()
 	process := startManagerProcess(t)
 	core := tlsClient(t, os.Getenv("PLATFORM_TEST_CERTS_DIR"), "core")
-	for _, rule := range []string{"free", "none", "protected"} {
+	for _, rule := range []string{"free", "none", "pro", "protected"} {
 		t.Run(rule, func(t *testing.T) {
 			pilot := managerPilot{ctx: ctx, owner: owner}
 			pilot.fixture(t)
@@ -398,7 +482,11 @@ func TestPlatformPartnerFreePromo(t *testing.T) {
  SELECT id,1,'none' FROM platform_lifecycle.products WHERE code='other-review'`)
 			}
 			mustManager(t, err)
-			_, err = owner.Exec(ctx, `UPDATE platform_lifecycle.products SET display_name='Free widget',line='FREE',catalog_policy_version=1,catalog_version=1,availability='active',links='[]' WHERE code='other-review'`)
+			line := "FREE"
+			if rule == "pro" || rule == "protected" {
+				line = "PRO"
+			}
+			_, err = owner.Exec(ctx, `UPDATE platform_lifecycle.products SET display_name='Test widget',line=$1,catalog_policy_version=1,catalog_version=1,availability='active',links='[]' WHERE code='other-review'`, line)
 			mustManager(t, err)
 			first := time.Date(2024, 2, 29, 12, 0, 0, 0, time.UTC)
 			send := func(kind wire.Kind, seq, generation int64, at time.Time) {
@@ -429,12 +517,23 @@ func TestPlatformPartnerFreePromo(t *testing.T) {
 					t.Fatalf("activation got %d, want %d", res.StatusCode, want)
 				}
 			}
+			if line == "FREE" {
+				activate(422)
+				var clean bool
+				mustManager(t, owner.QueryRow(ctx, `SELECT NOT EXISTS(SELECT FROM platform_manager.partner_redemptions)
+                  AND NOT EXISTS(SELECT FROM platform_manager.installation_contacts c JOIN platform_lifecycle.episodes e ON e.id=c.episode_id WHERE e.installation_id=$1)`, pilot.otherInstallation).Scan(&clean))
+				if !clean {
+					t.Fatal("FREE accepted a promo or stored a partial contact")
+				}
+				input.Contact.Promo = ""
+				activate(200)
+				return
+			}
 			activate(200)
 			activate(200)
 			var ok bool
 			mustManager(t, owner.QueryRow(ctx, `SELECT r.new_client=$1 AND o.partner_id=p.partner_id AND d.status='skipped'
- AND t.source='free' AND t.entitlement_version=2 AND t.valid_until=r.valid_until
- AND t.valid_until='2034-03-28 12:00:00+00'::timestamptz
+ AND t.entitlement_version=2 AND t.valid_until=r.valid_until AND t.valid_until>now()+interval '27 days'
  AND NOT EXISTS(SELECT FROM platform_manager.direct_widget_payments)
  AND NOT EXISTS(SELECT FROM platform_manager.partner_extensions)
  FROM platform_manager.partner_redemptions r
@@ -443,7 +542,7 @@ func TestPlatformPartnerFreePromo(t *testing.T) {
  JOIN platform_manager.installation_deals d ON d.episode_id=r.episode_id
  JOIN platform_lifecycle.terms t ON t.account_id=r.account_id AND t.product_id=r.product_id`, rule != "protected").Scan(&ok))
 			if !ok {
-				t.Fatal("wrong FREE term, attribution or payment")
+				t.Fatal("wrong PRO term, attribution or payment")
 			}
 			if rule == "protected" {
 				mustManager(t, owner.QueryRow(ctx, `SELECT classification='Наш клиент' AND NOT EXISTS(SELECT FROM platform_manager.partner_profile_assignments) FROM platform_manager.account_profiles`).Scan(&ok))
@@ -459,9 +558,9 @@ func TestPlatformPartnerFreePromo(t *testing.T) {
 			send(wire.Reinstalled, 3, 2, first.AddDate(0, 2, 0))
 			input.Scope.Generation, input.Scope.AuthorizationSequence = 2, 3
 			activate(422)
-			mustManager(t, owner.QueryRow(ctx, `SELECT source='free' AND entitlement_version=2 AND valid_until='2034-03-28 12:00:00+00'::timestamptz FROM platform_lifecycle.terms WHERE source='free'`).Scan(&ok))
+			mustManager(t, owner.QueryRow(ctx, `SELECT count(*)=1 FROM platform_manager.partner_redemptions`).Scan(&ok))
 			if !ok {
-				t.Fatal("FREE extended twice after reinstall")
+				t.Fatal("promo applied twice after reinstall")
 			}
 		})
 	}

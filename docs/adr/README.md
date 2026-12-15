@@ -95,3 +95,4 @@ scope belongs in GitHub Issues.
 - [0072. Партнёрская подписка на TOP](0072-partner-subscriptions.md).
 - [0073. Каталог и контакты администраторов](0073-partner-catalog-admin-contacts.md).
 - [ADR: явные артефакты выпуска Platform V1](platform-v1-release-artifacts.md).
+- [0075. Администраторы на обоих тарифах](0075-partner-admin-access.md).

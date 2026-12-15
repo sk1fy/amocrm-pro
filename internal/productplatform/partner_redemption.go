@@ -21,16 +21,13 @@ func redeemPromo(ctx context.Context, tx pgx.Tx, episode uuid.UUID, raw string) 
 		return errInvalidPromo
 	}
 	var account, product uuid.UUID
-	var line string
-	var firstInstall time.Time
-	err := tx.QueryRow(ctx, `SELECT d.account_id,d.product_id,p.line,first_episode.opened_at
+	err := tx.QueryRow(ctx, `SELECT d.account_id,d.product_id
  FROM platform_manager.installation_directory d
- JOIN platform_lifecycle.episodes first_episode ON first_episode.installation_id=d.installation_id AND first_episode.generation=1
  JOIN platform_lifecycle.products p ON p.id=d.product_id
  WHERE d.id=$1 AND d.lifecycle='current' AND d."authorization"='authorized'
- AND p.availability='active' AND p.line IN ('PRO','TOP','FREE')
+ AND p.availability='active' AND p.line IN ('PRO','TOP')
  AND NOT EXISTS(SELECT FROM platform_manager.account_profiles a WHERE a.account_id=d.account_id AND a.classification='Запрет работы')
- FOR SHARE OF p`, episode).Scan(&account, &product, &line, &firstInstall)
+ FOR SHARE OF p`, episode).Scan(&account, &product)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return errInvalidPromo
 	}
@@ -71,18 +68,6 @@ func redeemPromo(ctx context.Context, tx pgx.Tx, episode uuid.UUID, raw string) 
 		term = &renewalTerm{Version: 1, Source: "own_trial"}
 	} else if !term.renewable() || term.Version >= wire.MaxPosition {
 		return errInvalidPromo
-	}
-	// A FREE product may predate its initial-term policy. Anchor the same
-	// ten-year floor to the first installation, including after a reinstall.
-	if line == "FREE" {
-		floor, source, err := (initialTermPolicy{rule: "free"}).term(firstInstall)
-		if err != nil {
-			return err
-		}
-		if term.Until == nil || floor.After(*term.Until) {
-			term.Until = &floor
-		}
-		term.Source = source
 	}
 	var until time.Time
 	err = tx.QueryRow(ctx, `SELECT greatest(statement_timestamp(),$1::timestamptz,

@@ -18,6 +18,8 @@ paths:
                 - {$ref: '#/components/schemas/Identity'}
                 - properties:
                     action: {const: read}
+                    inventory_snapshot: {type: boolean, description: Background PRO inventory without administrator data}
+                    include_admins: {type: boolean, description: Request active administrators for the signed-in partner without PRO. Omit for background snapshots.}
                     active: {type: boolean, description: Verified positive cash portion of a widget payment within two months}
               unevaluatedProperties: false
       responses:
@@ -192,6 +194,19 @@ components:
         name: {type: string}
         tariff: {type: string}
         amo_until: {type: string, format: date}
+        license_history:
+          type: array
+          description: License changes for this account, newest first, available without PRO.
+          items:
+            type: object
+            required: [id, observed_at, previous_until, license_until, renewal_channel]
+            properties:
+              id: {type: string, format: uuid}
+              observed_at: {type: string, format: date-time}
+              previous_until: {type: string, format: date-time}
+              license_until: {type: string, format: date-time}
+              duration_months: {type: integer, minimum: 1}
+              renewal_channel: {type: string, enum: [direct, partner, unknown]}
         users: {type: integer}
         admins:
           type: array
@@ -203,6 +218,20 @@ components:
               email: {type: string, maxLength: 320}
               phone: {type: string, pattern: '^\+[1-9][0-9]{7,14}$'}
         widgets: {type: array, items: {type: string}}
+        has_widget_source: {type: boolean}
+        inventory_stale: {type: boolean}
+        inventory:
+          type: array
+          items:
+            type: object
+            required: [name, owner, active]
+            properties:
+              name: {type: string}
+              owner: {type: string}
+              active: {type: boolean}
+              status_unknown: {type: boolean}
+              first_seen_at: {type: string, format: date-time}
+              removal_observed_at: {type: string, format: date-time, description: Last installation closure or first observation of removal. Omitted when active or unknown.}
         subscription_available: {type: boolean}
         subscription_reason: {type: string}
     Promo:
