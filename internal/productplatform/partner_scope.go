@@ -191,12 +191,38 @@ func readPartnerScope(ctx context.Context, tx pgx.Tx, p partnerRequest) (partner
 	// Platform. Never return a raw user object, even when the roster gains fields.
 	rows, err := tx.Query(ctx, `WITH scoped AS MATERIALIZED (
  SELECT a.account_id,a.amo_account_id,u.evidence_id,
- jsonb_build_object('id',a.amo_account_id::text,'domain',coalesce(i.current_domain,''),'name',`+managerAccountName+`) ||
- CASE WHEN $2 THEN jsonb_build_object('tariff',l.tariff,'amo_until',license_terms.ends_on,
+ jsonb_build_object('id',a.amo_account_id::text,'domain',coalesce(i.current_domain,''),'name',`+managerAccountName+`,
+ 'data_at',greatest(i.observed_at,l.observed_at,u.observed_at),'tariff',l.tariff,'amo_until',license_terms.ends_on,
+ 'license_history',ARRAY(
+   SELECT jsonb_build_object('id',h.id,'observed_at',h.observed_at,'previous_until',h.previous_until,
+     'license_until',h.license_until,'duration_months',h.duration_months,'renewal_channel',h.renewal_channel)
+   FROM platform_manager.account_license_history h WHERE h.account_id=a.account_id
+   ORDER BY h.recorded_at DESC,h.id DESC),
+ 'renewal_months',renewed.duration_months,'renewal_channel',renewed.renewal_channel) ||
+ CASE WHEN $2 THEN jsonb_build_object(
+ 'market_at',market.observed_at,
+ 'has_widget_source',EXISTS(SELECT FROM platform_manager.account_read_sources src
+    WHERE src.account_id=a.account_id AND NOT src.observation_only),
+ 'inventory_stale',coalesce((market.observed_at AT TIME ZONE 'Europe/Moscow')::date
+    < (transaction_timestamp() AT TIME ZONE 'Europe/Moscow')::date,true),
+ 'inventory',(SELECT jsonb_agg(jsonb_build_object('name',v.name,'owner',v.owner,'active',v.active,
+ 'status_unknown',v.unconfirmed,
+ 'first_seen_at',v.first_seen_at,'removal_observed_at',CASE WHEN NOT v.active THEN v.removal_observed_at END)
+ ORDER BY v.active DESC,v.name,v.code) FROM (
+ SELECT d.product_code AS code,max(d.product_name) AS name,'ours' AS owner,bool_or(d.lifecycle='current') AS active,
+ min(d.opened_at) AS first_seen_at,
+ (array_agg(d.closed_at ORDER BY d.opened_at DESC,d.generation DESC,d.id DESC))[1] AS removal_observed_at,false AS unconfirmed
+ FROM platform_manager.installation_directory d WHERE d.account_id=a.account_id GROUP BY d.product_code
+ UNION ALL
+ SELECT m.code,m.name,m.mark,m.active,m.first_seen_at,m.observed_at,
+ m.active AND m.observed_at IS DISTINCT FROM market.observed_at FROM platform_manager.amo_market_facts m
+ WHERE m.account_id=a.account_id AND NOT EXISTS(SELECT FROM platform_manager.installation_directory d
+ WHERE d.account_id=a.account_id AND d.product_code=m.code)
+ ) v),
  'subscription_reason',eligibility.reason,'subscription_available',eligibility.reason IS NULL,
  'users',u.active_count,'widgets',ARRAY(SELECT DISTINCT d.product_name FROM platform_manager.installation_directory d
  WHERE d.account_id=a.account_id AND d.lifecycle='current' ORDER BY 1)) ELSE '{}'::jsonb END AS summary,
- CASE WHEN $2 AND (`+rosterObservationState+`)='fresh' THEN
+ CASE WHEN $6 AND (`+rosterObservationState+`)='fresh' THEN
  (SELECT jsonb_agg(jsonb_build_object('name',item->>'name',
      'email',CASE WHEN u.admin_contact_evidence=u.evidence_id THEN u.admin_contacts->(item->>'id')->>'email' END,
      'phone',CASE WHEN u.admin_contact_evidence=u.evidence_id THEN u.admin_contacts->(item->>'id')->>'phone' END)
@@ -204,12 +230,18 @@ func readPartnerScope(ctx context.Context, tx pgx.Tx, p partnerRequest) (partner
  FROM jsonb_array_elements(u.roster) item
  WHERE item->>'is_admin'='true' AND item->>'is_active'='true' AND item->>'name'<>'') END AS admins
  FROM platform_manager.visible_accounts a `+accountObservationJoins+accountLicenseTermsJoins+partnerSubscriptionJoins+`
+ LEFT JOIN platform_manager.amo_market_outbox market ON market.account_id=a.account_id
+ LEFT JOIN LATERAL (
+   SELECT h.duration_months,h.renewal_channel FROM platform_manager.account_license_history h
+   WHERE h.account_id=a.account_id AND h.source='amoSTART' AND h.license_until>h.previous_until
+   ORDER BY h.recorded_at DESC,h.id DESC LIMIT 1
+ ) renewed ON true
  WHERE a.account_id=ANY($1)
  ), audit AS (
  INSERT INTO platform_manager.partner_admin_reads(request_id,partner_id,account_id,roster_evidence_id,admin_count)
  SELECT $3,$5,account_id,evidence_id,jsonb_array_length(admins) FROM scoped WHERE admins IS NOT NULL
  )
- SELECT jsonb_strip_nulls(summary || jsonb_build_object('admins',admins)) FROM scoped ORDER BY amo_account_id`, ids, p.Pro, p.Request, p.Active, p.Partner)
+ SELECT jsonb_strip_nulls(summary || jsonb_build_object('admins',admins)) FROM scoped ORDER BY amo_account_id`, ids, p.Pro, p.Request, p.Active, p.Partner, (p.Pro || p.IncludeAdmins) && !p.InventorySnapshot)
 	if err != nil {
 		return s, err
 	}

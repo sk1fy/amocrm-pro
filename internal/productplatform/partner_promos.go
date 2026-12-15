@@ -103,15 +103,31 @@ func (m managerHTTP) partnerPromos(w http.ResponseWriter, r *http.Request) {
 		}
 		return tx.QueryRow(ctx, `WITH owned AS (
   SELECT code,enabled,created_at FROM platform_manager.partner_promos WHERE partner_id=$1
- ), clients AS (
+ ), referrals AS (
   SELECT r.created_at,c.name,c.phone,a.amo_account_id::text AS account_id,
-   coalesce(i.current_domain,'') AS domain,coalesce(w.display_name,w.code) AS widget,r.code
+   coalesce(i.current_domain,'') AS domain,coalesce(w.display_name,w.code) AS widget,r.code,w.line AS tier
   FROM owned o JOIN platform_manager.partner_redemptions r USING(code)
   JOIN platform_manager.installation_contacts c ON c.episode_id=r.episode_id
   JOIN platform_lifecycle.accounts a ON a.id=r.account_id
   JOIN platform_lifecycle.products w ON w.id=r.product_id
   LEFT JOIN platform_manager.account_identities i ON i.account_id=r.account_id
-  WHERE r.new_client
+  LEFT JOIN platform_manager.account_profiles profile ON profile.account_id=r.account_id
+  WHERE r.new_client AND profile.classification IS DISTINCT FROM 'Запрет работы'
+ ), clients AS (
+  SELECT created_at,name,phone,account_id,domain,widget,code,tier FROM referrals
+  UNION ALL
+  (SELECT DISTINCT ON (d.account_id) c.activated_at,c.name,c.phone,d.amo_account_id::text,
+   coalesce(i.current_domain,''),d.product_name,'',w.line
+  FROM platform_manager.partner_installation_owners d
+  JOIN platform_manager.installation_contacts c ON c.episode_id=d.id
+  JOIN platform_manager.partner_plans plan ON plan.partner_id=d.partner_id AND c.phone=ANY(plan.phones)
+  JOIN platform_lifecycle.products w ON w.id=d.product_id
+  LEFT JOIN platform_manager.account_identities i ON i.account_id=d.account_id
+  LEFT JOIN platform_manager.account_profiles profile ON profile.account_id=d.account_id
+  WHERE d.partner_id=$1 AND profile.classification IS DISTINCT FROM 'Запрет работы'
+  AND NOT EXISTS(SELECT FROM platform_manager.partner_redemptions r WHERE r.account_id=d.account_id AND r.new_client)
+  AND NOT EXISTS(SELECT FROM platform_manager.partner_redemptions r WHERE r.episode_id=d.id)
+  ORDER BY d.account_id,c.activated_at DESC,d.id)
  ), totals AS (
   SELECT r.code,count(DISTINCT r.account_id) AS accounts,count(*) FILTER(WHERE r.new_client) AS clients
   FROM owned o JOIN platform_manager.partner_redemptions r USING(code) GROUP BY r.code

@@ -17,12 +17,12 @@ import (
 // The authenticated BFF supplies identity, verified phones and plan from its
 // own database. Employee grants never serve as a partner identity.
 type partnerRequest struct {
-	Request, Partner, Episode, Key uuid.UUID
-	Phones                         []string
-	Pro                            bool
-	Active, Approved               bool
-	Action                         string
-	Price                          int64
+	Request, Partner, Episode, Key        uuid.UUID
+	Phones                                []string
+	Pro, IncludeAdmins, InventorySnapshot bool
+	Active, Approved                      bool
+	Action                                string
+	Price                                 int64
 }
 
 func parsePartnerRequest(w http.ResponseWriter, r *http.Request) (partnerRequest, error) {
@@ -36,6 +36,10 @@ func parsePartnerRequest(w http.ResponseWriter, r *http.Request) (partnerRequest
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4096))
 	var partner, episode, order string
 	fields := map[string]any{"active": &p.Active, "approved": &p.Approved, "partner_id": &partner, "phones": &p.Phones, "pro": &p.Pro, "action": &p.Action, "episode_id": &episode, "order_id": &order, "price_rub": &p.Price}
+	if r.URL.Path == managerPath+"partner/scope" {
+		fields["include_admins"] = &p.IncludeAdmins
+		fields["inventory_snapshot"] = &p.InventorySnapshot
+	}
 	if err != nil || readManagerObject(raw, fields) != nil || fields["pro"] != nil {
 		return p, errManagerInput
 	}
@@ -47,7 +51,7 @@ func parsePartnerRequest(w http.ResponseWriter, r *http.Request) (partnerRequest
 		return p, errManagerInput
 	}
 	if r.URL.Path == managerPath+"partner/scope" {
-		if p.Action != "read" || fields["episode_id"] == nil || fields["order_id"] == nil || fields["price_rub"] == nil || fields["approved"] == nil {
+		if (p.InventorySnapshot && (!p.Pro || p.IncludeAdmins)) || p.Action != "read" || fields["episode_id"] == nil || fields["order_id"] == nil || fields["price_rub"] == nil || fields["approved"] == nil {
 			return p, errManagerInput
 		}
 		return p, nil
