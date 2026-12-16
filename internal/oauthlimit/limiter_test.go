@@ -206,6 +206,10 @@ func TestWidgetInstallCallbackUsesSourceAndCodeBucket(t *testing.T) {
 	if got := requestIdentity(install); got != "i\x00"+remoteIP(install)+"\x00x" {
 		t.Fatalf("install identity = %q", got)
 	}
+	private := httptest.NewRequest(http.MethodGet, "/oauth/amocrm/callback?code=x&client_id=client-a&state=false&platform=1&referer=fixture.amocrm.ru", nil)
+	if got := requestIdentity(private); got != requestIdentity(install) {
+		t.Fatalf("private install identity = %q", got)
+	}
 	// A stateless callback without from_widget keeps the state bucket and still
 	// fails state validation in the handler.
 	plain := httptest.NewRequest(http.MethodGet, "/oauth/amocrm/callback?code=x&client_id=client-a", nil)

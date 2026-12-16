@@ -17,9 +17,10 @@ import (
 )
 
 type fakeFlow struct {
-	start    func(context.Context, string, string) (string, error)
-	callback func(context.Context, string, string, string) (InstallationResult, error)
-	install  func(context.Context, string, string, string) (InstallationResult, error)
+	scopedInstall func(bool) (InstallationResult, error)
+	start         func(context.Context, string, string) (string, error)
+	callback      func(context.Context, string, string, string) (InstallationResult, error)
+	install       func(context.Context, string, string, string) (InstallationResult, error)
 }
 
 func (f fakeFlow) Start(ctx context.Context, code, returnURL string) (string, error) {
@@ -30,7 +31,10 @@ func (f fakeFlow) Callback(ctx context.Context, state, code, referer string) (In
 	return f.callback(ctx, state, code, referer)
 }
 
-func (f fakeFlow) InstallCallback(ctx context.Context, clientID, code, referer string) (InstallationResult, error) {
+func (f fakeFlow) installCallback(ctx context.Context, clientID, code, referer string, private bool) (InstallationResult, error) {
+	if f.scopedInstall != nil {
+		return f.scopedInstall(private)
+	}
 	return f.install(ctx, clientID, code, referer)
 }
 
@@ -457,5 +461,33 @@ func TestArchivedInstallationRejectedOnBothCallbacks(t *testing.T) {
 		if w.Code != http.StatusForbidden || code != "widget_archived" || retryable {
 			t.Fatalf("%s: %d %s", query, w.Code, w.Body.String())
 		}
+	}
+}
+
+func TestPrivateWidgetInstall(t *testing.T) {
+	const params = "&code=install&referer=fixture.amocrm.ru&client_id=6f0b5a3e-0000-4000-8000-000000000001"
+	for _, state := range []string{"state=false&platform=1", "state=false", "state=false&platform=2", "state=false&platform=1&state=real", "state=false&platform=1&client_id=other", "state=false&platform=1&code=duplicate", "state=real&platform=1", "state=false&platform=1&from_widget=1"} {
+		t.Run(state, func(t *testing.T) {
+			h := testHandler(fakeFlow{
+				scopedInstall: func(private bool) (InstallationResult, error) {
+					if !private {
+						t.Fatal("missing private install restriction")
+					}
+					return InstallationResult{}, nil
+				},
+				callback: func(context.Context, string, string, string) (InstallationResult, error) {
+					return InstallationResult{}, ErrInvalidState
+				},
+			}, nil)
+			w := requestIDRecorder()
+			h.Callback(w, httptest.NewRequest("GET", "/oauth/amocrm/callback?"+state+params, nil))
+			want := http.StatusBadRequest
+			if state == "state=false&platform=1" {
+				want = http.StatusCreated
+			}
+			if w.Code != want {
+				t.Fatalf("status %d, want %d", w.Code, want)
+			}
+		})
 	}
 }
