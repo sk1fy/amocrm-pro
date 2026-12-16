@@ -25,6 +25,18 @@ import (
 	"github.com/sk1fy/amocrm-pro/internal/testkit"
 )
 
+// Hook the signature check to reproduce OAuth committing between the
+// first snapshot of the installation and acquisition of its row lock.
+type disconnectRaceCipher struct {
+	oauth.Cipher
+	beforeLock func()
+}
+
+func (c disconnectRaceCipher) Open(version int, data, aad []byte) ([]byte, error) {
+	c.beforeLock()
+	return c.Cipher.Open(version, data, aad)
+}
+
 type disconnectGateway struct {
 	oauth.OAuthGateway
 	account    int64
@@ -67,7 +79,6 @@ func TestWidgetDisconnectAppearsInManagerInstallations(t *testing.T) {
 	require(t, err)
 	store := oauth.NewStore(core, keys)
 	store.SetInstallPolicy(func(context.Context, uuid.UUID) (bool, error) { return true, nil })
-	handler := oauth.NewDisconnectHandler(store)
 	inbox := productplatform.NewLifecycleStore(writer)
 	for index, code := range []string{"rkrs_compact_fields", "rkrs_client_avatar", "rkrs_dynamic_fields"} {
 		t.Run(code, func(t *testing.T) {
@@ -116,6 +127,7 @@ func TestWidgetDisconnectAppearsInManagerInstallations(t *testing.T) {
 			mac := hmac.New(sha256.New, []byte(secret))
 			mac.Write([]byte(client + "|" + accountText))
 			signature := hex.EncodeToString(mac.Sum(nil))
+			handler := oauth.NewDisconnectHandler(store)
 			send := func(signature string, want int) {
 				t.Helper()
 				w := httptest.NewRecorder()
@@ -125,14 +137,20 @@ func TestWidgetDisconnectAppearsInManagerInstallations(t *testing.T) {
 					t.Fatalf("disconnect status = %d, want %d", w.Code, want)
 				}
 			}
+			audit := func(action string, n int) {
+				t.Helper()
+				assertCount(t, ctx, core, n, `SELECT count(*) FROM audit_log WHERE installation_id=$1 AND action=$2`, installation.ID, action)
+			}
 			known := client
 			client = uuid.NewString()
 			send(signature, http.StatusForbidden)
 			client = known
 			send(hex.EncodeToString(make([]byte, sha256.Size)), http.StatusForbidden)
 			assertCount(t, ctx, core, 0, `SELECT count(*) FROM jobs WHERE installation_id=$1 AND type=$2`, installation.ID, oauth.DisconnectJobType)
+			audit("disconnect.received", 0)
 			send(signature, http.StatusAccepted)
 			send(signature, http.StatusAccepted)
+			audit("disconnect.received", 2)
 			assertCount(t, ctx, core, 1, `SELECT count(*) FROM jobs WHERE installation_id=$1 AND type=$2`, installation.ID, oauth.DisconnectJobType)
 			jobForSequence := func(sequence string) jobs.Job {
 				t.Helper()
@@ -172,8 +190,12 @@ func TestWidgetDisconnectAppearsInManagerInstallations(t *testing.T) {
 				}
 				t.Fatal("missing disconnect review metric")
 			}
-			_, err = core.Exec(ctx, `UPDATE jobs SET status='dead',attempts=max_attempts,finished_at=now() WHERE id=$1`, stale.ID)
+			_, err = core.Exec(ctx, `UPDATE jobs SET status='processing',attempts=max_attempts,locked_by='fixture',locked_until=now()+interval '1 minute' WHERE id=$1`, stale.ID)
 			require(t, err)
+			stale.Attempts = stale.MaxAttempts
+			_, err = jobs.NewStore(core).FailWithObserver(ctx, stale, "fixture", jobs.Failure{Retryable: true, Code: "disconnect_unconfirmed"}, 0, oauth.DisconnectFailure)
+			require(t, err)
+			audit("disconnect.review", 1)
 			reviewCount(1)
 			save()
 			reviewCount(0)
@@ -297,6 +319,20 @@ func TestWidgetDisconnectAppearsInManagerInstallations(t *testing.T) {
 				worker = oauth.NewDisconnectJobHandler(store, disconnectGateway{account: accountID, refreshErr: invalid})
 			}
 
+			if code == "rkrs_dynamic_fields" {
+				// Failure to write history must roll back the whole removal.
+				_, err = core.Exec(ctx, `ALTER TABLE audit_log ADD CONSTRAINT test_reject_disconnect
+					CHECK(action <> 'installation.uninstall') NOT VALID`)
+				require(t, err)
+				_, failed := worker(ctx, job)
+				_, err = core.Exec(ctx, `ALTER TABLE audit_log DROP CONSTRAINT test_reject_disconnect`)
+				require(t, err)
+				if failed == nil {
+					t.Fatal("removal committed without audit")
+				}
+				assertCount(t, ctx, core, 1, `SELECT count(*) FROM installations WHERE id=$1 AND status='active'`, installation.ID)
+				assertCount(t, ctx, core, 0, `SELECT count(*) FROM platform_lifecycle_ledger WHERE evidence_id=$1`, job.ID)
+			}
 			outcome, err = worker(ctx, job)
 			if string(outcome) != `{"outcome":"confirmed"}` {
 				t.Fatalf("unexpected disconnect outcome %s (%v)", outcome, err)
@@ -316,10 +352,92 @@ func TestWidgetDisconnectAppearsInManagerInstallations(t *testing.T) {
 			if !removedAt.Equal(job.CreatedAt) {
 				t.Fatalf("removal time %s differs from notification time %s", removedAt, job.CreatedAt)
 			}
-			save()
+			audit("installation.uninstall", 1)
+			audit("disconnect.already_closed", 1)
+			if code == "rkrs_dynamic_fields" {
+				// Simulate a crash after the removal committed on the last attempt.
+				_, err = core.Exec(ctx, `UPDATE jobs SET status='processing',attempts=max_attempts,locked_by='lost',
+					locked_until=now()-interval '1 second' WHERE id=$1`, job.ID)
+				require(t, err)
+				_, err = jobs.NewStore(core).ClaimWithObserver(ctx, "reaper", 1, 100, time.Minute, oauth.DisconnectFailure)
+				require(t, err)
+				assertCount(t, ctx, core, 1, `SELECT count(*) FROM jobs WHERE id=$1 AND status='dead'`, job.ID)
+				audit("installation.uninstall", 1)
+				audit("disconnect.review", 1) // only the earlier, unrelated failure
+			}
+			provider := oauth.NewTokenProvider(core, keys, disconnectGateway{})
+			if _, err := provider.Token(ctx, installation.ID); err == nil {
+				t.Fatal("closed installation still issued a token")
+			}
+			reinstalled := save()
+			if reinstalled.ID != installation.ID {
+				t.Fatal("installation identity changed")
+			}
+			if _, err := provider.Token(ctx, installation.ID); err != nil {
+				t.Fatal(err)
+			}
 			deliver(removalSequence + 1)
 			assertCount(t, ctx, owner, 1, `SELECT count(*) FROM platform_manager.installation_directory
 				WHERE installation_id=$1 AND lifecycle='current' AND kind='reinstall'`, installation.ID)
+			assertCount(t, ctx, owner, 1, `SELECT count(*) FROM platform_lifecycle.episodes WHERE installation_id=$1 AND closed_at=$2`, installation.ID, removedAt)
+
+			// The same signature can arrive after a reinstall. The current
+			// grant still works, so this must not close the new episode.
+			send(signature, http.StatusAccepted)
+			late := jobForSequence(strconv.FormatInt(removalSequence+1, 10))
+			late.Attempts = 4
+			_, err = core.Exec(ctx, `UPDATE jobs SET status='processing',attempts=4,locked_by='fixture',locked_until=now()+interval '1 minute' WHERE id=$1`, late.ID)
+			require(t, err)
+			result, err := healthy(ctx, late)
+			require(t, err)
+			require(t, jobs.NewStore(core).CompleteWithObserver(ctx, late, "fixture", result, 0, oauth.DisconnectCompletion))
+			audit("disconnect.access_retained", 1)
+
+			// Reauthorization during the probe must win even if the old
+			// request reports 401 and the provider returns the new grant.
+			send(signature, http.StatusAccepted)
+			concurrent := jobForSequence(strconv.FormatInt(removalSequence+1, 10))
+			calls := 0
+			racing := oauth.NewDisconnectJobHandler(store, disconnectGateway{account: accountID, probe: func(string) error {
+				calls++
+				if calls == 1 {
+					save()
+				}
+				return denied
+			}})
+			result, err = racing(ctx, concurrent)
+			require(t, err)
+			if calls != 1 || string(result) != `{"outcome":"superseded"}` {
+				t.Fatalf("old check used new grant: calls=%d result=%s", calls, result)
+			}
+			_, err = core.Exec(ctx, `UPDATE jobs SET status='processing',attempts=1,locked_by='fixture',locked_until=now()+interval '1 minute' WHERE id=$1`, concurrent.ID)
+			require(t, err)
+			concurrent.Attempts = 1
+			require(t, jobs.NewStore(core).CompleteWithObserver(ctx, concurrent, "fixture", result, 0, oauth.DisconnectCompletion))
+			audit("disconnect.superseded", 1)
+			if code == "rkrs_dynamic_fields" {
+				handler = oauth.NewDisconnectHandler(oauth.NewStore(core, disconnectRaceCipher{Cipher: keys, beforeLock: func() { save() }}))
+				send(signature, http.StatusAccepted)
+				audit("disconnect.superseded", 2)
+				assertCount(t, ctx, core, 0, `SELECT count(*) FROM jobs WHERE installation_id=$1 AND type='oauth.disconnect'
+					AND resource_id=(SELECT sequence::text FROM platform_lifecycle_cursors WHERE installation_id=$1)`, installation.ID)
+
+				// A known legacy installation without a cursor needs review.
+				handler = oauth.NewDisconnectHandler(store)
+				var legacy uuid.UUID
+				require(t, core.QueryRow(ctx, `INSERT INTO installations(integration_id,account_id,account_domain,status)
+					VALUES($1,617799,'fixture-legacy.amocrm.test','active') RETURNING id`, integration.ID).Scan(&legacy))
+				accountText = "617799"
+				mac.Reset()
+				mac.Write([]byte(client + "|" + accountText))
+				send(hex.EncodeToString(mac.Sum(nil)), http.StatusAccepted)
+				assertCount(t, ctx, core, 1, `SELECT count(*) FROM audit_log WHERE installation_id=$1 AND action='disconnect.review'`, legacy)
+				assertCount(t, ctx, core, 0, `SELECT count(*) FROM jobs WHERE installation_id=$1 AND type='oauth.disconnect'`, legacy)
+				assertCount(t, ctx, core, 1, `SELECT count(*) FROM installations WHERE id=$1 AND status='active'`, legacy)
+			}
+			audit("installation.uninstall", 1)
+			assertCount(t, ctx, core, 1, `SELECT count(*) FROM installations WHERE id=$1 AND status='active'`, installation.ID)
+			assertCount(t, ctx, core, 1, `SELECT count(*) FROM platform_lifecycle_cursors WHERE installation_id=$1 AND NOT closed AND generation=2`, installation.ID)
 		})
 	}
 }

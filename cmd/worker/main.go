@@ -151,8 +151,9 @@ func run() error {
 	}
 	handlers[oauthflow.DisconnectJobType] = oauthflow.NewDisconnectJobHandler(oauthflow.NewStore(pool, keyRing), oauthGateway)
 	observers := map[string]jobs.FailureObserver{
-		"webhook.parse":         webhook.JobFailureObserver(webhookStore),
-		"webhook.process_event": webhook.JobFailureObserver(webhookStore),
+		oauthflow.DisconnectJobType: oauthflow.DisconnectFailure,
+		"webhook.parse":             webhook.JobFailureObserver(webhookStore),
+		"webhook.process_event":     webhook.JobFailureObserver(webhookStore),
 	}
 	leadStatusModule.RegisterJobs(handlers, observers, amocrmAPI)
 	distributionConfig, err := distribution.LoadConfig()
@@ -218,6 +219,7 @@ func run() error {
 	}, handlers, observers)
 	worker.SetMetrics(jobMetrics)
 	worker.SetCompletionObservers(map[string]jobs.CompletionObserver{
+		oauthflow.DisconnectJobType:               oauthflow.DisconnectCompletion,
 		admincommand.CheckJobType:                 admincommand.CompleteReceipt,
 		admincommand.DistributionReconcileJobType: admincommand.CompleteReceipt,
 		admincommand.UninstallJobType:             admincommand.CompleteReceipt,
