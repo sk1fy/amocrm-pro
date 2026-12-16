@@ -60,15 +60,17 @@ func (s *Store) enqueueDisconnect(ctx context.Context, client uuid.UUID, account
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	var integration, installation uuid.UUID
+	var receivedSequence int64
 	var encrypted []byte
 	var keyVersion int
 	err = tx.QueryRow(ctx, `
-		SELECT g.id,i.id,g.client_secret_ciphertext,g.client_secret_key_version
+		SELECT g.id,i.id,COALESCE(c.sequence,0),g.client_secret_ciphertext,g.client_secret_key_version
 		FROM integrations g
 		JOIN installations i ON i.integration_id=g.id AND i.account_id=$2
+		LEFT JOIN platform_lifecycle_cursors c ON c.installation_id=i.id
 		JOIN platform_lifecycle_integrations m ON m.integration_id=g.id AND m.product_code=g.code
 		WHERE g.client_id=$1 AND g.code IN ('rkrs_compact_fields','rkrs_client_avatar','rkrs_dynamic_fields')
-		FOR SHARE OF g`, client.String(), account).Scan(&integration, &installation, &encrypted, &keyVersion)
+		FOR SHARE OF g`, client.String(), account).Scan(&integration, &installation, &receivedSequence, &encrypted, &keyVersion)
 	if err != nil {
 		return err
 	}
@@ -86,14 +88,37 @@ func (s *Store) enqueueDisconnect(ctx context.Context, client uuid.UUID, account
 	if err != nil {
 		return err
 	}
-	if current.Status == "uninstalled" {
+	// Read the sequence before waiting for the installation lock. OAuth may
+	// have committed while we were verifying the signature.
+	record := func(action string, jobID *uuid.UUID) error {
+		_, err := tx.Exec(ctx, `INSERT INTO audit_log
+			(installation_id,actor_type,action,object_type,object_id,metadata)
+			VALUES ($1,'integration',$2,'installation',$1::uuid::text,
+				jsonb_strip_nulls(jsonb_build_object('sequence',$3::bigint,'check_id',$4::uuid)))`,
+			installation, action, receivedSequence, jobID)
+		if err != nil {
+			return err
+		}
 		return tx.Commit(ctx)
 	}
+	if current.Status == "uninstalled" {
+		return record("disconnect.already_closed", nil)
+	}
+	if receivedSequence == 0 {
+		return record("disconnect.review", nil)
+	}
 	var sequence int64
-	err = tx.QueryRow(ctx, `SELECT sequence FROM platform_lifecycle_cursors
-		WHERE installation_id=$1 AND NOT closed`, installation).Scan(&sequence)
+	var superseded bool
+	err = tx.QueryRow(ctx, `SELECT sequence, EXISTS (
+		SELECT FROM platform_lifecycle_ledger
+		WHERE installation_id=$1 AND sequence>$2 AND reason IN ('oauth_insert','oauth_upsert')
+	) FROM platform_lifecycle_cursors WHERE installation_id=$1 AND NOT closed`,
+		installation, receivedSequence).Scan(&sequence, &superseded)
 	if err != nil {
 		return err
+	}
+	if superseded {
+		return record("disconnect.superseded", nil)
 	}
 	resourceID := strconv.FormatInt(sequence, 10)
 	// Only a check that has not started can cover this signal. Lock it so a
@@ -104,19 +129,19 @@ func (s *Store) enqueueDisconnect(ctx context.Context, client uuid.UUID, account
 		AND status IN ('queued','retry') AND attempts<max_attempts
 		ORDER BY created_at,id LIMIT 1 FOR UPDATE`, installation, DisconnectJobType, resourceID).Scan(&waiting)
 	if err == nil {
-		return tx.Commit(ctx)
+		return record("disconnect.received", &waiting)
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
-	_, err = jobs.NewStore(s.pool).EnqueueTx(ctx, tx, jobs.EnqueueParams{
+	check, err := jobs.NewStore(s.pool).EnqueueTx(ctx, tx, jobs.EnqueueParams{
 		InstallationID: &installation, Type: DisconnectJobType, ResourceType: "oauth_disconnect",
 		ResourceID: resourceID, Payload: disconnectSignal{Sequence: sequence}, MaxAttempts: 8,
 	})
 	if err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	return record("disconnect.received", &check.ID)
 }
 
 // NewDisconnectJobHandler uses the normal refresh lease, including for a
@@ -131,10 +156,6 @@ func NewDisconnectJobHandler(store *Store, gateway OAuthGateway) jobs.Handler {
 			return nil, jobs.Permanent("invalid_disconnect_job", errors.New("invalid disconnect job"))
 		}
 		id := *job.InstallationID
-		superseded, err := lifecycle.DisconnectSuperseded(ctx, id, signal.Sequence)
-		if err != nil {
-			return nil, err
-		}
 		priorOutcome := func() (json.RawMessage, error) {
 			recorded, err := lifecycle.DisconnectRecorded(ctx, id, job.ID)
 			if err != nil {
@@ -145,15 +166,32 @@ func NewDisconnectJobHandler(store *Store, gateway OAuthGateway) jobs.Handler {
 			}
 			return json.RawMessage(`{"outcome":"superseded"}`), nil
 		}
-		if superseded {
-			return priorOutcome()
-		}
-		observed, err := tokens.load(ctx, tokens.pool, id, false)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, jobs.Retryable("disconnect_missing_credentials", 0, err)
-		}
+		observed, loadErr := tokens.load(ctx, tokens.pool, id, false)
+		// Check after reading credentials: a new OAuth can replace them
+		// between the job claim and this read, even for the same ID.
+		stale, err := lifecycle.DisconnectSuperseded(ctx, id, signal.Sequence)
 		if err != nil {
 			return nil, err
+		}
+		if stale {
+			return priorOutcome()
+		}
+		if errors.Is(loadErr, pgx.ErrNoRows) {
+			return nil, jobs.Retryable("disconnect_missing_credentials", 0, loadErr)
+		}
+		if loadErr != nil {
+			return nil, loadErr
+		}
+		// A concurrent OAuth can also win the refresh lease. In that case
+		// the provider returns the newer token; do not send it for this job.
+		probe := func(access amocrm.AccessToken) error {
+			if access.TokenVersion != observed.TokenVersion {
+				stale, checkErr := lifecycle.DisconnectSuperseded(ctx, id, signal.Sequence)
+				if stale || checkErr != nil {
+					return checkErr
+				}
+			}
+			return checkDisconnectAccount(ctx, gateway, access)
 		}
 		var access amocrm.AccessToken
 		if observed.ExpiresAt.After(time.Now().Add(tokens.refreshAhead)) {
@@ -164,15 +202,20 @@ func NewDisconnectJobHandler(store *Store, gateway OAuthGateway) jobs.Handler {
 		version := observed.TokenVersion
 		var api *amocrm.APIError
 		if err == nil {
-			err = checkDisconnectAccount(ctx, gateway, access)
+			err = probe(access)
 			if errors.As(err, &api) && api.Kind == amocrm.ErrorUnauthorized {
 				// A rejected access token can still have a valid refresh grant.
 				version = access.TokenVersion
 				access, err = tokens.RefreshIfCurrent(ctx, access)
 				if err == nil {
-					err = checkDisconnectAccount(ctx, gateway, access)
+					err = probe(access)
 				}
 			}
+		}
+		if stale, err := lifecycle.DisconnectSuperseded(ctx, id, signal.Sequence); err != nil {
+			return nil, err
+		} else if stale {
+			return priorOutcome()
 		}
 		if err != nil {
 			if errors.As(err, &api) && api.InvalidRefreshToken {

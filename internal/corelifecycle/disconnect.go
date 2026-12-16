@@ -79,6 +79,13 @@ func (s *Store) ConfirmDisconnect(ctx context.Context, id uuid.UUID, sequence, t
 	if err = s.appendAt(ctx, tx, i, c, wire.Uninstalled, "", "core_uninstall", evidence, "amo_disconnect_confirmed", receivedAt); err != nil {
 		return false, err
 	}
+	// The audit entry and lifecycle event must survive a worker crash together.
+	if _, err = tx.Exec(ctx, `INSERT INTO audit_log
+		(installation_id,actor_type,action,object_type,object_id,metadata)
+		VALUES($1,'worker','installation.uninstall','installation',$1::uuid::text,
+			jsonb_build_object('check_id',$2::uuid,'received_at',$3::timestamptz))`, id, evidence, receivedAt); err != nil {
+		return false, err
+	}
 	err = tx.Commit(ctx)
 	return err == nil, err
 }
