@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/sk1fy/amocrm-pro/internal/oauthcallback"
 )
 
 const (
@@ -270,7 +271,7 @@ func identityForSource(r *http.Request, source string) string {
 	}
 	if strings.HasSuffix(r.URL.Path, "/callback") {
 		query := r.URL.Query()
-		if query.Get("state") == "" && query.Has("from_widget") {
+		if (query.Get("state") == "" && query.Has("from_widget")) || oauthcallback.PrivateInstall(query) {
 			code := query.Get("code")
 			if strings.TrimSpace(code) == "" || len(code) > 2048 {
 				return "invalid-install"

@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/sk1fy/amocrm-pro/internal/oauthcallback"
 	"github.com/sk1fy/amocrm-pro/internal/transport/httpmiddleware"
 )
 
@@ -26,7 +27,7 @@ const (
 type oauthFlow interface {
 	Start(context.Context, string, string) (string, error)
 	Callback(context.Context, string, string, string) (InstallationResult, error)
-	InstallCallback(context.Context, string, string, string) (InstallationResult, error)
+	installCallback(context.Context, string, string, string, bool) (InstallationResult, error)
 }
 
 type Handler struct {
@@ -102,9 +103,10 @@ func (h *Handler) Callback(w http.ResponseWriter, r *http.Request) {
 	}
 	var result InstallationResult
 	var err error
-	if state == "" && query.Has("from_widget") {
-		// amoMarket installs and reinstalls of a widget arrive without state.
-		result, err = h.flow.InstallCallback(r.Context(), clientID, code, referer)
+	if len(query["state"]) > 1 {
+		err = ErrInvalidState
+	} else if private := oauthcallback.PrivateInstall(query); private || (state == "" && query.Has("from_widget")) {
+		result, err = h.flow.installCallback(r.Context(), clientID, code, referer, private)
 	} else {
 		result, err = h.flow.Callback(r.Context(), state, code, referer)
 	}

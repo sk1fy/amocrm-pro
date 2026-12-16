@@ -268,3 +268,56 @@ func TestInstallCallbackRejectsUnknownOrDisabledIntegrationBeforeExchange(t *tes
 		t.Fatalf("disabled integration error = %v", err)
 	}
 }
+
+func TestPrivateInstallScopeAndReplay(t *testing.T) {
+	for _, product := range []string{"rkrs_compact_fields", "rkrs_client_avatar", "rkrs_dynamic_fields"} {
+		t.Run(product, func(t *testing.T) {
+			pool := testkitPostgresForServiceCallback(t)
+			keys := oauthTestKeyRing(t)
+			store := NewStore(pool, keys)
+			other := oauthTestIntegration(t, store)
+			ctx := context.Background()
+			widget, err := store.EnsureIntegration(ctx, IntegrationInput{
+				Code: product, ClientID: uuid.NewString(),
+				ClientSecret: "fixture-secret", RedirectURI: other.RedirectURI, WebhookEvents: []string{},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			exchanges := 0
+			gateway := &serviceCallbackGateway{
+				exchangeCode: func(_ context.Context, _, clientID, _, _, code string) (Token, error) {
+					exchanges++
+					if clientID != widget.ClientID || code != "private-install" {
+						t.Fatal("unexpected exchange")
+					}
+					return Token{AccessToken: "fixture", RefreshToken: "refresh", ExpiresIn: 3600}, nil
+				},
+				getAccount: func(context.Context, string, string) (Account, error) {
+					return Account{ID: 31391206, Subdomain: "fixture"}, nil
+				},
+			}
+			service, err := NewService(store, keys, gateway, time.Minute, 5*time.Second, InstallLimits{Rate: 2, Burst: 8, InactiveTTL: 10 * time.Minute, MaxEntries: 100})
+			if err != nil {
+				t.Fatal(err)
+			}
+			handler := NewHandler(service, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			install := func(client string) *httptest.ResponseRecorder {
+				req := httptest.NewRequest("GET", "/oauth/amocrm/callback?code=private-install&state=false&referer=fixture.amocrm.ru&platform=1&client_id="+client, nil)
+				req.Header.Set("Sec-Fetch-Mode", "navigate")
+				w := httptest.NewRecorder()
+				handler.Callback(w, req)
+				return w
+			}
+			if w := install(other.ClientID); w.Code != 400 {
+				t.Fatalf("other integration: %d", w.Code)
+			}
+			if w := install(widget.ClientID); w.Code != 303 || w.Header().Get("Location") != "https://fixture.amocrm.ru/amo-market/#"+product {
+				t.Fatalf("install: %d %s", w.Code, w.Body.String())
+			}
+			if w := install(widget.ClientID); w.Code != 400 || exchanges != 1 {
+				t.Fatalf("replay: %d, exchanges %d", w.Code, exchanges)
+			}
+		})
+	}
+}

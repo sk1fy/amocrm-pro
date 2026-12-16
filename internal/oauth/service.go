@@ -106,7 +106,7 @@ func (s *Service) Callback(ctx context.Context, rawState, code, referer string) 
 		return InstallationResult{}, withCallbackOutcome(err, callbackConsumed)
 	}
 	result, err := s.exchangeAndSave(ctx, state.Integration, accountURL.Host, code, secret, state.Reauthorization)
-	if err == nil && (state.Reauthorization.installation != uuid.Nil || state.Integration.Code == "rkrs_compact_fields") {
+	if err == nil && (state.Reauthorization.installation != uuid.Nil || supportsPrivateInstall(state.Integration.Code)) {
 		accountURL.Path = "/amo-market/"
 		accountURL.Fragment = state.Integration.Code
 		result.browserReturnURL = accountURL.String()
@@ -114,12 +114,24 @@ func (s *Service) Callback(ctx context.Context, rawState, code, referer string) 
 	return result, withCallbackOutcome(err, callbackConsumed)
 }
 
+func supportsPrivateInstall(code string) bool {
+	switch code {
+	case "rkrs_compact_fields", "rkrs_client_avatar", "rkrs_dynamic_fields":
+		return true
+	}
+	return false
+}
+
 // InstallCallback completes the authorization amoCRM sends by itself when a
 // widget archive is installed from amoMarket. That request has client_id and
-// from_widget but never state, so the integration comes from its active
+// from_widget. The integration comes from its active
 // client_id and every code is claimed once before the exchange. Only the
 // client secret can redeem the code; the account still comes from the token.
 func (s *Service) InstallCallback(ctx context.Context, rawClientID, code, referer string) (InstallationResult, error) {
+	return s.installCallback(ctx, rawClientID, code, referer, false)
+}
+
+func (s *Service) installCallback(ctx context.Context, rawClientID, code, referer string, private bool) (InstallationResult, error) {
 	clientID := strings.TrimSpace(rawClientID)
 	if _, err := uuid.Parse(clientID); err != nil || strings.TrimSpace(code) == "" {
 		return InstallationResult{}, ErrInvalidState
@@ -134,6 +146,9 @@ func (s *Service) InstallCallback(ctx context.Context, rawClientID, code, refere
 	}
 	if err != nil {
 		return InstallationResult{}, withCallbackOutcome(err, callbackRepeatable)
+	}
+	if private && !supportsPrivateInstall(integration.Code) {
+		return InstallationResult{}, ErrInvalidState
 	}
 	permit, err := s.installAdmission.acquire(integration.ID)
 	if err != nil {
@@ -161,6 +176,11 @@ func (s *Service) InstallCallback(ctx context.Context, rawClientID, code, refere
 		return InstallationResult{}, err
 	}
 	result, err := s.exchangeAndSave(ctx, integration, accountURL.Host, code, clientSecret, reauthorizationScope{})
+	if err == nil && private {
+		accountURL.Path = "/amo-market/"
+		accountURL.Fragment = integration.Code
+		result.browserReturnURL = accountURL.String()
+	}
 	return result, withCallbackOutcome(err, callbackConsumed)
 }
 
