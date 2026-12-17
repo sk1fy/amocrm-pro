@@ -27,12 +27,52 @@ const (
 // ErrOverloaded matches every locally shed call, whichever budget was full.
 var ErrOverloaded = errors.New("amoCRM outgoing budget queue is full")
 
+const (
+	OAuthCategoryInvalidGrant          = "invalid_grant"
+	OAuthCategoryInvalidClient         = "invalid_client"
+	OAuthCategoryInvalidRequest        = "invalid_request"
+	OAuthCategoryAmbiguousUnauthorized = "ambiguous_unauthorized"
+	OAuthCategoryAmbiguousResponse     = "ambiguous_response"
+	OAuthCategoryUnauthorized          = "unauthorized"
+	OAuthCategoryForbidden             = "forbidden"
+	OAuthCategoryRateLimited           = "rate_limited"
+	OAuthCategoryTemporary             = "temporary"
+	OAuthCategoryNetwork               = "network"
+	OAuthCategoryDeadline              = "deadline"
+	OAuthCategoryCanceled              = "canceled"
+)
+
 type APIError struct {
 	Kind                ErrorKind
 	StatusCode          int
 	Retryable           bool
 	RetryAfter          time.Duration
 	InvalidRefreshToken bool
+	Operation           string
+	Category            string
+}
+
+// RetryDelay exposes provider Retry-After to the job runtime without leaking
+// response bodies or credentials.
+func (e *APIError) RetryDelay() time.Duration {
+	if e.Kind == ErrorRateLimited || e.Kind == ErrorTemporary || e.Kind == ErrorOverloaded {
+		return e.RetryAfter
+	}
+	return 0
+}
+
+// OAuthTransportError is a safe, bounded transport diagnostic for OAuth calls.
+type OAuthTransportError struct {
+	Operation string
+	Err       error
+}
+
+func (e *OAuthTransportError) Error() string {
+	return "amoCRM OAuth " + e.Operation + " transport error"
+}
+func (e *OAuthTransportError) Unwrap() error { return e.Err }
+func (e *OAuthTransportError) Is(target error) bool {
+	return target == ErrTransport
 }
 
 func (e *APIError) Error() string {

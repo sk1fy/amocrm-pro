@@ -27,7 +27,8 @@ func (o *AccountObserver) readAmoStart(ctx context.Context, account uuid.UUID, m
 	}
 	err := o.pool.QueryRow(ctx, `
 		SELECT a.amo_account_id,statement_timestamp(),(SELECT max(t.observed_at)
-		    FROM platform_manager.account_tariff_fields t WHERE t.account_id=a.account_id AND t.observed_at<=statement_timestamp())
+		    FROM platform_manager.account_tariff_fields t WHERE t.account_id=a.account_id AND t.observed_at<=statement_timestamp()
+		    AND t.field IN ('tariff_id','pay_type','trial_end'))
 		FROM platform_manager.visible_accounts a
 		WHERE a.account_id=$1 AND NOT EXISTS(SELECT FROM platform_manager.account_refresh_exclusions x
 		    WHERE x.account_id=a.account_id AND (x.manual_block OR (x.technical AND NOT $2)))`, account, manual).Scan(&observation.AmoAccount, &observation.At, &observation.WidgetAt)

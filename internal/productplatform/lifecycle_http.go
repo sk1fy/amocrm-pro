@@ -15,6 +15,9 @@ import (
 func LifecycleHandler(store *LifecycleStore) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case wire.DiagnosticsPath:
+			store.diagnostic(w, r)
+			return
 		case wire.CatalogPath:
 			store.catalog(w, r)
 			return
@@ -26,6 +29,9 @@ func LifecycleHandler(store *LifecycleStore) http.Handler {
 			return
 		case wire.AccountLicensePath:
 			store.accountLicense(w, r)
+			return
+		case wire.UsagePath:
+			store.widgetUsage(w, r)
 			return
 		}
 		if r.Method != http.MethodPost {

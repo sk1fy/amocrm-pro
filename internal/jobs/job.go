@@ -121,6 +121,16 @@ func Classify(err error, attempt int) Failure {
 			failure.RetryAfter = jobErr.RetryAfter
 		}
 	}
+	var retryableFailure interface{ RetryableError() bool }
+	if errors.As(err, &retryableFailure) && !retryableFailure.RetryableError() {
+		failure.Retryable = false
+	}
+	var retryAfter interface{ RetryDelay() time.Duration }
+	if failure.Retryable && errors.As(err, &retryAfter) {
+		if delay := retryAfter.RetryDelay(); delay > 0 {
+			failure.RetryAfter = delay
+		}
+	}
 	if !failure.Retryable {
 		failure.RetryAfter = 0
 	}

@@ -271,7 +271,7 @@ func identityForSource(r *http.Request, source string) string {
 	}
 	if strings.HasSuffix(r.URL.Path, "/callback") {
 		query := r.URL.Query()
-		if (query.Get("state") == "" && query.Has("from_widget")) || oauthcallback.PrivateInstall(query) {
+		if oauthcallback.Classify(query) != oauthcallback.KindState {
 			code := query.Get("code")
 			if strings.TrimSpace(code) == "" || len(code) > 2048 {
 				return "invalid-install"

@@ -20,8 +20,9 @@ ADR фиксируют архитектурные решения; GitHub Issues 
 
 ## Platform V1
 
-- [План исправления активации и отслеживания удаления виджетов](proposals/widget-activation-disconnect-plan.md).
 - [Контракт](platform-v1-contract.md).
+- [Жизненный цикл виджетов](adr/0076-widget-lifecycle.md).
+- [Проверка и восстановление доставки событий виджетов](runbooks/widget-lifecycle.md).
 - [Локальный запуск и конфигурация](runbooks/platform-v1.md).
 - [Company CRM read connector](company-crm-operations.md).
 - [Company CRM OpenAPI](../api/company-crm-openapi.yaml).

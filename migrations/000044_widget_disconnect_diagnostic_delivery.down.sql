@@ -1,0 +1,2 @@
+DROP INDEX IF EXISTS platform_lifecycle_diagnostic_ledger_undelivered_idx;
+ALTER TABLE platform_lifecycle_diagnostic_ledger DROP COLUMN delivered_at;

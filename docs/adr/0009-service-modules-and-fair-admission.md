@@ -36,10 +36,11 @@ execution through the new module registrations.
 
 ### Widget API limits
 
-Every widget endpoint shares process-local token buckets for integration and
-installation. Defaults are 100 requests/second with burst 200 per integration,
-and 10 requests/second with burst 20 per installation. Budgets are checked and
-spent together; a request denied by either budget spends neither.
+Authenticated widget endpoints share process-local token buckets for integration
+and installation. The original defaults were 10 requests/second per installation
+and 100 per integration. [ADR-0077](0077-widget-rate-limits.md) raises the
+defaults to 15 and 150 respectively in the release candidate. Bursts remain
+20 and 200. Both budgets must admit a request before either spends a token.
 
 The chain is CORS, JWT verification, exact issuer binding, rate admission, then
 read-token consumption or the action's existing atomic admission. HTTP 429

@@ -202,7 +202,7 @@ func LoadAPI() (API, error) {
 		return API{}, errors.New("WEBHOOK_LIMITER_INACTIVE_TTL must be at least 1m")
 	}
 
-	widgetIntegrationRate, err := positiveFloat("WIDGET_INTEGRATION_RATE_PER_SECOND", 100, 100_000)
+	widgetIntegrationRate, err := positiveFloat("WIDGET_INTEGRATION_RATE_PER_SECOND", 150, 100_000)
 	if err != nil {
 		return API{}, err
 	}
@@ -210,7 +210,7 @@ func LoadAPI() (API, error) {
 	if err != nil {
 		return API{}, err
 	}
-	widgetInstallationRate, err := positiveFloat("WIDGET_INSTALLATION_RATE_PER_SECOND", 10, 100_000)
+	widgetInstallationRate, err := positiveFloat("WIDGET_INSTALLATION_RATE_PER_SECOND", 15, 100_000)
 	if err != nil {
 		return API{}, err
 	}

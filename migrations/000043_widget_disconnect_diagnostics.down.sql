@@ -1,0 +1,1 @@
+DROP TABLE platform_lifecycle_diagnostic_ledger;

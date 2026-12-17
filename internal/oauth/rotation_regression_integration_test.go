@@ -80,9 +80,6 @@ func TestUncertainRefreshSurvivesProviderRestartAndReauthorization(t *testing.T)
 	if _, err := first.Token(ctx, id); err == nil {
 		t.Fatal("expected unknown remote result")
 	}
-	if _, err := pool.Exec(ctx, `UPDATE oauth_credentials SET lease_until=now()-interval '1 second' WHERE installation_id=$1`, id); err != nil {
-		t.Fatal(err)
-	}
 	restarted := NewTokenProvider(pool, keys, gw)
 	if _, err := restarted.Token(ctx, id); !errors.Is(err, ErrRefreshOutcomeUnknown) {
 		t.Fatalf("restart must preserve uncertainty: %v", err)

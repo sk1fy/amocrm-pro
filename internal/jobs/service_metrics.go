@@ -131,12 +131,12 @@ WITH grouped AS (
 ), review AS (
     SELECT count(*) AS review FROM jobs j
     JOIN platform_lifecycle_cursors c ON c.installation_id=j.installation_id
-    WHERE j.type='oauth.disconnect' AND j.status='dead' AND NOT c.closed
+    WHERE j.type='oauth.disconnect' AND (j.status IN ('dead','failed') OR (j.status='completed' AND j.result->>'outcome'='review')) AND NOT c.closed
       AND NOT EXISTS (SELECT FROM platform_lifecycle_ledger l WHERE l.installation_id=j.installation_id
           AND l.sequence > CASE WHEN j.resource_id ~ '^[0-9]{1,16}$' THEN j.resource_id::bigint ELSE 0 END AND l.reason IN ('oauth_insert','oauth_upsert'))
       AND NOT EXISTS (SELECT FROM jobs newer WHERE newer.installation_id=j.installation_id
           AND newer.type=j.type AND newer.created_at>j.created_at AND newer.status='completed'
-          AND newer.result->>'outcome' IN ('confirmed','access_retained'))
+          AND newer.result->>'outcome' IN ('confirmed','access_retained','oauth_revoked'))
 ), report AS (
     SELECT grouped.*,0 AS review FROM grouped WHERE service<>'oauth-disconnect'
     UNION ALL

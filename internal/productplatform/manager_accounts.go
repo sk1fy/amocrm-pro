@@ -73,7 +73,7 @@ type accountSeek struct {
 }
 
 const accountObservationJoins = `
-	LEFT JOIN platform_manager.account_identities i USING(account_id)
+	LEFT JOIN platform_manager.observed_account_identities i USING(account_id)
 	LEFT JOIN platform_manager.account_rosters u USING(account_id)
 	LEFT JOIN platform_manager.account_profiles p USING(account_id)
 	LEFT JOIN platform_manager.account_amostart_licenses l USING(account_id)
@@ -431,6 +431,7 @@ func readAccountDetailWithReauthorization(ctx context.Context, db accountScopeRe
             'license_renewal_channel',COALESCE(`+lastLicenseRenewal+`,'unknown'),
             'capabilities',$2::jsonb)
 			|| jsonb_strip_nulls(jsonb_build_object('identity_observed_at',i.observed_at,
+                'widget_license',`+widgetLicenseDetailJSON+`,
                 'technical_tariff',(SELECT t.numeric_value=$3 FROM platform_manager.account_tariff_fields t
                     WHERE t.account_id=a.account_id AND t.field='tariff_id'),
                 'classification_change',(SELECT CASE WHEN c.current IS NOT DISTINCT FROM p.classification THEN
@@ -455,7 +456,30 @@ func readAccountDetailWithReauthorization(ctx context.Context, db accountScopeRe
                      WHERE r.account_id=a.account_id AND action='revoke' ORDER BY version DESC LIMIT 1))),
 			COALESCE(p.version,1)
 		FROM platform_manager.visible_accounts a `+accountObservationJoins+accountLicenseTermsJoins+` WHERE a.account_id=$1`, id, actions, technicalAccountTariffID, startURL).Scan(&body, &version)
-	return body, version, accountReadError(err)
+	if err != nil {
+		return body, version, accountReadError(err)
+	}
+	return body, version, nil
+}
+
+// The live FREE profile is not part of a persisted command receipt. Only
+// load it on a compatible, authorized account read.
+func readAccountDetailConfigured(ctx context.Context, db accountScopeReader, id uuid.UUID, actions []accountCapability, corePublicOrigin string, cfg freeWidgetConfig) (json.RawMessage, int64, error) {
+	body, version, err := readAccountDetailWithReauthorization(ctx, db, id, actions, corePublicOrigin)
+	if err != nil {
+		return body, version, err
+	}
+	profile, profileErr := loadFreeWidgetProfile(ctx, db, id, cfg, time.Now().UTC())
+	if profileErr != nil {
+		profile = freeWidgetProfile{
+			State: "unavailable", Source: freeWidgetSource, ObservedAt: time.Now().UTC(),
+			ErrorCode: "profile_source_unavailable", ThresholdActive: cfg.ActiveDays,
+			ObservationDays: cfg.ObservationDays, Widgets: []freeWidgetSummary{}, Offers: []freeWidgetOffer{},
+			Contact: freeWidgetContactPolicy{Purpose: "none", Restriction: "no_consent", InstallerSeparated: true},
+		}
+	}
+	body, err = attachFreeWidgetProfile(body, profile)
+	return body, version, err
 }
 
 func (s managerStore) accountCRMUsers(ctx context.Context, id uuid.UUID, active, admin *bool) (json.RawMessage, error) {

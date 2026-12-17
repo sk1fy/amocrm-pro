@@ -13,6 +13,10 @@ import (
 	wire "github.com/sk1fy/amocrm-pro/internal/platformlifecycle"
 )
 
+var errWidgetBlocked = errors.New("widget access denied")
+
+var errActivationConflict = errors.New("activation contact changed")
+
 func (s *LifecycleStore) activation(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	contentType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
@@ -29,6 +33,14 @@ func (s *LifecycleStore) activation(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
 	result, err := s.storeActivation(ctx, input)
+	if errors.Is(err, errWidgetBlocked) {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	if errors.Is(err, errActivationConflict) {
+		w.WriteHeader(http.StatusConflict)
+		return
+	}
 	if errors.Is(err, errInvalidPromo) {
 		w.WriteHeader(http.StatusUnprocessableEntity)
 		return
@@ -68,17 +80,22 @@ func (s *LifecycleStore) storeActivation(ctx context.Context, input wire.Activat
 	defer func() { _ = tx.Rollback(ctx) }()
 	p := input.Scope
 	var episode uuid.UUID
+	var eligible *bool
 	err = tx.QueryRow(ctx, `
-		SELECT e.id
+		SELECT e.id,f.eligible
 		FROM platform_lifecycle.cursors c
 		JOIN platform_lifecycle.episodes e ON e.installation_id=c.installation_id AND e.generation=c.generation
 		JOIN platform_manager.account_memberships m ON m.installation_id=c.installation_id
+		LEFT JOIN platform_manager.free_widget_access f ON f.installation_id=c.installation_id AND f.generation=c.generation
 		WHERE c.installation_id=$1 AND m.integration_id=$2 AND m.amo_account_id=$3
 		  AND c.generation=$4 AND c.authorization_sequence=$5
 		  AND c.effective_authorization='authorized' AND e.closed_at IS NULL
-		FOR UPDATE OF c`, p.Installation, p.Integration, p.Account, p.Generation, p.AuthorizationSequence).Scan(&episode)
+		FOR UPDATE OF c`, p.Installation, p.Integration, p.Account, p.Generation, p.AuthorizationSequence).Scan(&episode, &eligible)
 	if err != nil {
 		return result, err
+	}
+	if eligible != nil && !*eligible {
+		return result, errWidgetBlocked
 	}
 	if c := input.Contact; c != nil {
 		tag, err := tx.Exec(ctx, `
@@ -88,17 +105,36 @@ func (s *LifecycleStore) storeActivation(ctx context.Context, input wire.Activat
 		if err != nil {
 			return result, err
 		}
+		if tag.RowsAffected() == 0 {
+			// Replays are idempotent only for the same user-submitted data.
+			// Profile enrichment may change and is not part of the intent.
+			var matched bool
+			err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM platform_manager.installation_contacts
+				WHERE episode_id=$1 AND amo_user_id=$2 AND name=$3 AND phone=$4 AND consent_version=$5)`,
+				episode, c.UserID, c.Name, c.Phone, c.Consent).Scan(&matched)
+			if err != nil {
+				return result, err
+			}
+			if !matched {
+				return result, errActivationConflict
+			}
+			if c.Promo != "" && normalizedPromo(c.Promo) == "" {
+				return result, errInvalidPromo
+			}
+			var promoMatches bool
+			err = tx.QueryRow(ctx, `SELECT COALESCE((SELECT code FROM platform_manager.partner_redemptions
+				WHERE episode_id=$1),'')=$2`, episode, normalizedPromo(c.Promo)).Scan(&promoMatches)
+			if err != nil {
+				return result, err
+			}
+			if !promoMatches {
+				return result, errInvalidPromo
+			}
+			result.Activated = true
+			return result, tx.Commit(ctx)
+		}
 		if c.Promo != "" {
-			if tag.RowsAffected() == 0 {
-				var matched bool
-				err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM platform_manager.partner_redemptions WHERE episode_id=$1 AND code=$2)`, episode, normalizedPromo(c.Promo)).Scan(&matched)
-				if err != nil {
-					return result, err
-				}
-				if !matched {
-					return result, errInvalidPromo
-				}
-			} else if err = redeemPromo(ctx, tx, episode, c.Promo); err != nil {
+			if err = redeemPromo(ctx, tx, episode, c.Promo); err != nil {
 				return result, err
 			}
 			result.Activated = true

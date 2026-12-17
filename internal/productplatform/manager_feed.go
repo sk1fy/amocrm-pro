@@ -15,13 +15,14 @@ import (
 )
 
 type eventFilters struct {
-	Route            string
-	Account, Product *uuid.UUID
-	Kinds            []string
-	From, To, Zone   string
-	Limit            int
-	Page             int `json:"-"`
-	start, before    *time.Time
+	Route               string
+	Account, Product    *uuid.UUID
+	Kinds               []string
+	From, To, Zone      string
+	Limit               int
+	Page                int `json:"-"`
+	start, before       *time.Time
+	includeRenewalActor bool
 }
 
 func (f eventFilters) hash() [32]byte {
@@ -43,6 +44,7 @@ type businessEvent struct {
 	Product            *uuid.UUID       `json:"product_id,omitempty"`
 	AccountSubdomain   string           `json:"account_subdomain,omitempty"`
 	ProductDisplayName string           `json:"product_display_name,omitempty"`
+	ActorID            *uuid.UUID       `json:"actor_id,omitempty"`
 	Summary            string           `json:"summary"`
 	Related            []eventReference `json:"related_refs"`
 }
@@ -65,20 +67,27 @@ var eventSummaries = map[string]string{
 	"installed": "Виджет установлен", "reinstalled": "Виджет переустановлен", "reauthorized": "Авторизация восстановлена", "uninstalled": "Виджет удалён",
 	"installation_reviewed": "Установка проверена", "installation_unreviewed": "Проверка установки снята",
 	"account_profile_updated": "Профиль аккаунта обновлён", "portrait_updated": "Портрет аккаунта обновлён", "access_renewed": "Доступ продлён",
-	"activated":            "Виджет активирован",
-	"subscription_granted": "Подписка выдана",
-	"subscription_renewed": "Подписка продлена",
-	"subscription_seats":   "Изменён лимит подписки",
-	"subscription_revoked": "Подписка снята",
+	"activated":                  "Виджет активирован",
+	"disconnect_received":        "Получен сигнал отключения",
+	"disconnect_review":          "Отключение требует проверки",
+	"disconnect_access_retained": "Доступ к виджету сохранён",
+	"disconnect_oauth_revoked":   "Требуется повторная авторизация OAuth",
+	"disconnect_superseded":      "Сигнал отключения устарел",
+	"subscription_granted":       "Подписка выдана",
+	"subscription_renewed":       "Подписка продлена",
+	"subscription_seats":         "Изменён лимит подписки",
+	"subscription_revoked":       "Подписка снята",
 }
 
 const eventVisible = `EXISTS (SELECT FROM platform_manager.visible_accounts a WHERE a.account_id=e.account_id)
  AND (e.product_id IS NULL OR EXISTS (SELECT FROM platform_manager.account_memberships membership
  WHERE membership.account_id=e.account_id AND membership.product_id=e.product_id))`
 const eventColumns = `e.source,e.id,e.kind,e.occurred_at,e.recorded_at,e.account_id,e.product_id,e.episode_id`
-const eventFrom = ` FROM platform_manager.business_events e WHERE ` + eventVisible + `
+
+// Old manager clients reject unknown kinds. Diagnostics are opt-in before snapshotting.
+const eventFrom = ` FROM platform_manager.lifecycle_business_events e WHERE ` + eventVisible + `
  AND ($1::uuid IS NULL OR e.account_id=$1) AND ($2::uuid IS NULL OR e.product_id=$2)
- AND (COALESCE(cardinality($3::text[]),0)=0 OR e.kind=ANY($3))
+ AND ((COALESCE(cardinality($3::text[]),0)=0 AND e.source<>'diagnostic') OR e.kind=ANY($3))
  AND ($4::timestamptz IS NULL OR e.occurred_at>=$4) AND ($5::timestamptz IS NULL OR e.occurred_at<$5)`
 
 func collectEvents(rows pgx.Rows) ([]eventRecord, error) {
@@ -89,7 +98,7 @@ func collectEvents(rows pgx.Rows) ([]eventRecord, error) {
 	})
 }
 
-func publicEvents(ctx context.Context, tx pgx.Tx, records []eventRecord, actor managerActor) ([]businessEvent, error) {
+func publicEvents(ctx context.Context, tx pgx.Tx, records []eventRecord, actor managerActor, includeRenewalActor bool) ([]businessEvent, error) {
 	items := make([]businessEvent, len(records))
 	for i, record := range records {
 		e := record.businessEvent
@@ -103,18 +112,23 @@ func publicEvents(ctx context.Context, tx pgx.Tx, records []eventRecord, actor m
 	}
 
 	accounts, products := make([]uuid.UUID, len(records)), make([]*uuid.UUID, len(records))
+	renewals := make([]*uuid.UUID, len(records))
 	for i, record := range records {
 		e := &items[i]
 		accounts[i], products[i] = e.Account, e.Product
+		if includeRenewalActor && e.Kind == accountAccessRenewed && record.source == "account" {
+			renewals[i] = &e.ID
+		}
 		e.Related = append(e.Related, eventReference{"account", e.Account})
 		if record.episode != nil {
 			e.Related = append(e.Related, eventReference{"installation", *record.episode})
 		}
 	}
-	rows, err := tx.Query(ctx, `SELECT pair.ordinal, i.current_domain, p.display_name
- FROM unnest($1::uuid[], $2::uuid[]) WITH ORDINALITY AS pair(account_id,product_id,ordinal)
- LEFT JOIN platform_manager.account_identities i ON i.account_id=pair.account_id
- LEFT JOIN platform_lifecycle.products p ON p.id=pair.product_id AND p.catalog_version IS NOT NULL`, accounts, products)
+	rows, err := tx.Query(ctx, `SELECT pair.ordinal, i.current_domain, p.display_name, renewal.actor_id
+ FROM unnest($1::uuid[], $2::uuid[], $3::uuid[]) WITH ORDINALITY AS pair(account_id,product_id,renewal_id,ordinal)
+ LEFT JOIN platform_manager.renewal_actors renewal ON renewal.event_id=pair.renewal_id
+ LEFT JOIN platform_manager.observed_account_identities i ON i.account_id=pair.account_id
+ LEFT JOIN platform_lifecycle.products p ON p.id=pair.product_id AND p.catalog_version IS NOT NULL`, accounts, products, renewals)
 	if err != nil {
 		return nil, err
 	}
@@ -122,10 +136,12 @@ func publicEvents(ctx context.Context, tx pgx.Tx, records []eventRecord, actor m
 	for rows.Next() {
 		var ordinal int
 		var domain, productName *string
-		if err := rows.Scan(&ordinal, &domain, &productName); err != nil {
+		var actorID *uuid.UUID
+		if err := rows.Scan(&ordinal, &domain, &productName, &actorID); err != nil {
 			return nil, err
 		}
 		e := &items[ordinal-1]
+		e.ActorID = actorID
 		if domain != nil && validObservedDomain(*domain) {
 			e.AccountSubdomain, _, _ = strings.Cut(*domain, ".")
 		}
@@ -202,7 +218,7 @@ func (s managerStore) eventSnapshot(ctx context.Context, actor managerActor, f e
 		ids[e.ID] = true
 	}
 	page.SnapshotAt = page.SnapshotAt.UTC()
-	page.Items, err = publicEvents(ctx, tx, records[:min(f.Limit, len(records))], actor)
+	page.Items, err = publicEvents(ctx, tx, records[:min(f.Limit, len(records))], actor, f.includeRenewalActor)
 	if err != nil {
 		return page, accountSeek{}, err
 	}
@@ -251,7 +267,7 @@ func continueEvents(ctx context.Context, tx pgx.Tx, actor managerActor, f eventF
 		return page, accountSeek{}, err
 	}
 	var visible int
-	err = tx.QueryRow(ctx, `SELECT count(*) FROM platform_manager.feed_snapshot_items item JOIN platform_manager.business_events e
+	err = tx.QueryRow(ctx, `SELECT count(*) FROM platform_manager.feed_snapshot_items item JOIN platform_manager.lifecycle_business_events e
  ON (e.source,e.id)=(item.source,item.event_id) WHERE item.snapshot_id=$1 AND `+eventVisible, after.Snapshot).Scan(&visible)
 	if err != nil {
 		return page, accountSeek{}, err
@@ -263,7 +279,7 @@ func continueEvents(ctx context.Context, tx pgx.Tx, actor managerActor, f eventF
 	if visible != total || after.Ordinal >= total {
 		return page, accountSeek{}, errManagerCursor
 	}
-	rows, err := tx.Query(ctx, `SELECT `+eventColumns+` FROM platform_manager.feed_snapshot_items item JOIN platform_manager.business_events e
+	rows, err := tx.Query(ctx, `SELECT `+eventColumns+` FROM platform_manager.feed_snapshot_items item JOIN platform_manager.lifecycle_business_events e
  ON (e.source,e.id)=(item.source,item.event_id) WHERE item.snapshot_id=$1 AND item.ordinal>$2 AND `+eventVisible+` ORDER BY item.ordinal LIMIT $3`, after.Snapshot, after.Ordinal, f.Limit)
 	if err != nil {
 		return page, accountSeek{}, err
@@ -272,7 +288,7 @@ func continueEvents(ctx context.Context, tx pgx.Tx, actor managerActor, f eventF
 	if err != nil {
 		return page, accountSeek{}, err
 	}
-	page.Items, err = publicEvents(ctx, tx, records, actor)
+	page.Items, err = publicEvents(ctx, tx, records, actor, f.includeRenewalActor)
 	if err != nil {
 		return page, accountSeek{}, err
 	}

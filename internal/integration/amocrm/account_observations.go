@@ -165,35 +165,50 @@ func consistentObservedPage(page, entries, seen int, more bool, total, pages *in
 }
 
 // InstalledWidgetVersions retains only active widgets belonging to the supplied OAuth clients.
-// Pagination uses local page numbers; the upstream link never controls the destination.
+// It uses the shared tolerant widget page parser and local page numbers; upstream links never control the destination.
 func (c *Client) InstalledWidgetVersions(ctx context.Context, installation uuid.UUID, clients map[string]string) (map[string]string, error) {
 	versions := make(map[string]string)
-	for page := 1; page <= 32 && len(versions) < len(clients); page++ {
-		var response struct {
-			Links struct {
-				Next *struct{} `json:"next"`
-			} `json:"_links"`
-			Embedded struct {
-				Widgets []struct {
-					Client  string `json:"client_uuid"`
-					Active  bool   `json:"is_active_in_account"`
-					Version string `json:"version"`
-				} `json:"widgets"`
-			} `json:"_embedded"`
-		}
+	if len(clients) == 0 {
+		return versions, nil
+	}
+	matched := make(map[string]bool)
+	var total, pages *int
+	seen := 0
+	for page := 1; page <= 32; page++ {
+		var response widgetListPage
 		path := fmt.Sprintf("/api/v4/widgets?limit=250&page=%d", page)
 		if err := c.DoJSON(ctx, installation, http.MethodGet, path, nil, &response); err != nil {
-			return versions, err
+			return nil, err
 		}
-		for _, w := range response.Embedded.Widgets {
-			id, known := clients[strings.ToLower(w.Client)]
-			if known && w.Active && w.Version != "" && len(w.Version) <= 64 && strings.IndexFunc(w.Version, unicode.IsControl) < 0 {
+		if _, err := validateWidgetPage(&response, page, 250); err != nil {
+			return nil, err
+		}
+		seen += len(response.widgets)
+		if !agreePageMetadata(&total, response.total, 250*32) ||
+			!agreePageMetadata(&pages, response.pages, 32) ||
+			!consistentObservedPage(page, len(response.widgets), seen, response.nextPresent, total, pages) {
+			return nil, ErrIncompleteResponse
+		}
+		for _, w := range response.widgets {
+			if w.ClientUUID == nil {
+				continue
+			}
+			id, known := clients[strings.ToLower(*w.ClientUUID)]
+			if !known {
+				continue
+			}
+			if matched[id] {
+				return nil, ErrIncompleteResponse
+			}
+			matched[id] = true
+			if w.Active != nil && *w.Active && strings.TrimSpace(w.Version) != "" &&
+				len(w.Version) <= 64 && strings.IndexFunc(w.Version, unicode.IsControl) < 0 {
 				versions[id] = w.Version
 			}
 		}
-		if response.Links.Next == nil || len(response.Embedded.Widgets) == 0 {
-			break
+		if !response.nextPresent {
+			return versions, nil
 		}
 	}
-	return versions, nil
+	return nil, ErrIncompleteResponse
 }

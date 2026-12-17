@@ -8,6 +8,18 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// Report browser observations separately from the authoritative amoSTART
+// response, which alone can confirm payment. No hint means no new property.
+const widgetLicenseDetailJSON = `(
+    SELECT jsonb_build_object('source','widget',
+        'tariff_name',max(f.text_value),
+        'tariff_name_observed_at',max(f.observed_at) FILTER (WHERE f.field='tariff_name'),
+        'paid_till',to_char(to_timestamp(max(f.numeric_value)::double precision) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+        'paid_till_observed_at',max(f.observed_at) FILTER (WHERE f.field='paid_till'))
+    FROM platform_manager.account_tariff_fields f
+    WHERE f.account_id=a.account_id AND f.field IN ('tariff_name','paid_till')
+    HAVING count(*)>0)`
+
 const accountLicenseEvidenceJoins = `
     LEFT JOIN platform_manager.account_tariff_fields pay ON pay.account_id=a.account_id AND pay.field='pay_type'
     LEFT JOIN platform_manager.account_tariff_fields trial ON trial.account_id=a.account_id AND trial.field='trial_end'
@@ -26,8 +38,8 @@ const accountLicenseEvidenceJoins = `
     ) signals
     CROSS JOIN LATERAL (
         SELECT GREATEST(signals.widget_blocked_at,signals.identity_blocked_at) AS blocked_at,
-            GREATEST(signals.trial_at,pay.trial_or_blocked_at,ids.payment_required_at,
-                CASE WHEN pay.trial_or_blocked_at IS NOT NULL THEN trial.value_changed_at END) AS paid_floor_at
+            -- Do not downgrade a fresh independent payment because of a browser hint.
+            ids.payment_required_at AS paid_floor_at
     ) payment`
 
 const accountLicenseStatusJoin = `

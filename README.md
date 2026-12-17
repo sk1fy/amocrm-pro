@@ -31,9 +31,9 @@ Activity v0 подключается явно, с отдельными логи�
 - лимиты widget API, fair claiming и общий лимит leases по integration;
 - метрики backlog, ожидания и исполнения по ограниченному каталогу сервисов.
 
-Функциональный MVP существует, но production hardening и полный lifecycle
-интеграции ещё не завершены. Актуальный статус конкретной ревизии подтверждают
-её CI checks, а не сохранённые исторические логи в `docs`.
+Актуальный статус конкретной ревизии подтверждают её CI checks.
+Состояние локального кандидата lifecycle и условия выпуска описаны
+в [ADR-0076](docs/adr/0076-widget-lifecycle.md).
 Канонический backlog находится в
 [#12](https://github.com/sk1fy/amocrm-pro/issues/12) и phase Issues.
 
@@ -131,17 +131,18 @@ make down
 integrations требуют явного выбора services; lead-status проверяется в API
 до расходования JWT/idempotency и повторно в worker перед изменением.
 
-Лимиты, порядок обновления всех workers и нагрузочные проверки описаны в
-[widget-capacity.md](docs/runbooks/widget-capacity.md). Для нового worker нужна
-миграция 000009; все replicas должны использовать одинаковый
-`WORKER_INTEGRATION_CONCURRENCY`.
+Лимиты, настройка worker и нагрузочные проверки описаны в
+[widget-capacity.md](docs/runbooks/widget-capacity.md).
+Порядок проверки и восстановления доставки событий описан в
+[widget-lifecycle.md](docs/runbooks/widget-lifecycle.md).
 
 ## Публичные endpoints
 
 OAuth:
 
 - `GET /oauth/amocrm/start`;
-- `GET /oauth/amocrm/callback`.
+- `GET /oauth/amocrm/callback`;
+- `GET /oauth/amocrm/disconnect`.
 
 Webhooks:
 
@@ -149,15 +150,19 @@ Webhooks:
 
 Widget API:
 
+- `GET /api/v1/widget/connection`;
 - `GET /api/v1/widget/bootstrap`;
 - `POST /api/v1/widget/actions/ping`;
 - `POST /api/v1/widget/actions/leads/set-status`;
 - `POST /api/v1/widget/workflow-rules/lead-status/configure`;
 - `GET /api/v1/widget/jobs/{jobID}`.
 
-Полный контракт: [api/openapi.yaml](api/openapi.yaml). Management endpoints
-`/live`, `/ready` и `/metrics` изолированы на management listener и не входят в
-публичную OpenAPI-схему.
+Публичные контракты описаны в [Core OpenAPI](api/openapi.yaml) и
+[Platform V1 OpenAPI](api/platform-v1-openapi.yaml). Схема Platform V1
+включает маршруты Core для активации, лицензии аккаунта, регистрации
+использования и выдачи access proof.
+Management listener обслуживает `/live`, `/ready` и `/metrics`. Core также
+публикует `GET /live` для совместимости.
 
 ## Структура
 

@@ -26,15 +26,16 @@ type accessProjection struct {
 }
 
 type accessState struct {
-	Account     uuid.UUID  `json:"account_id"`
-	Product     uuid.UUID  `json:"product_id"`
-	Active      bool       `json:"active"`
-	ValidUntil  *time.Time `json:"valid_until"`
-	Source      string     `json:"source"`
-	ReasonCodes []string   `json:"reason_codes"`
-	OwnUntil    *time.Time `json:"own_until"`
-	Version     int64      `json:"entitlement_version"`
-	ComputedAt  time.Time  `json:"computed_at"`
+	EffectiveFreeAccess *bool      `json:"effective_free_access,omitempty"`
+	Account             uuid.UUID  `json:"account_id"`
+	Product             uuid.UUID  `json:"product_id"`
+	Active              bool       `json:"active"`
+	ValidUntil          *time.Time `json:"valid_until"`
+	Source              string     `json:"source"`
+	ReasonCodes         []string   `json:"reason_codes"`
+	OwnUntil            *time.Time `json:"own_until"`
+	Version             int64      `json:"entitlement_version"`
+	ComputedAt          time.Time  `json:"computed_at"`
 }
 
 func (p accessProjection) state(now time.Time) accessState {
@@ -99,13 +100,16 @@ func AccessHandler(pool *pgxpool.Pool, verifier *platformaccess.Verifier, origin
 		ctx, cancel := context.WithTimeout(r.Context(), accessTimeout)
 		defer cancel()
 		var snapshot accessProjection
+		var free *bool
 		err = pool.QueryRow(ctx, `
 			SELECT account_id,product_id,integration_id,installation_id,generation,authorization_sequence,
-				authorized,own_until,source,entitlement_version,package_until
-			FROM platform_access.current_access LEFT JOIN platform_access.subscription_terms USING(account_id,product_id) WHERE amo_account_id=$1 AND product_code=$2`, account, product).
+				authorized,own_until,source,entitlement_version,package_until,effective_free_access
+			FROM platform_access.current_access
+			LEFT JOIN platform_access.free_widget_access USING(installation_id,generation,authorization_sequence)
+			LEFT JOIN platform_access.subscription_terms USING(account_id,product_id) WHERE amo_account_id=$1 AND product_code=$2`, account, product).
 			Scan(&snapshot.account, &snapshot.product, &snapshot.integration, &snapshot.installation,
 				&snapshot.generation, &snapshot.authorizationSequence, &snapshot.authorized, &snapshot.until,
-				&snapshot.source, &snapshot.version, &snapshot.packageUntil)
+				&snapshot.source, &snapshot.version, &snapshot.packageUntil, &free)
 		now := time.Now()
 		switch {
 		case now.Unix() >= claims.ExpiresAt:
@@ -118,7 +122,11 @@ func AccessHandler(pool *pgxpool.Pool, verifier *platformaccess.Verifier, origin
 			claims.Generation != snapshot.generation || claims.AuthorizationSequence != snapshot.authorizationSequence:
 			platformaccess.WriteError(w, r.Context(), http.StatusForbidden, "permission_denied", 0)
 		default:
-			platformaccess.WriteJSON(w, http.StatusOK, snapshot.state(now))
+			state := snapshot.state(now)
+			if r.URL.Query().Get("include_free_access") == "true" {
+				state.EffectiveFreeAccess = free
+			}
+			platformaccess.WriteJSON(w, http.StatusOK, state)
 		}
 	}))
 }

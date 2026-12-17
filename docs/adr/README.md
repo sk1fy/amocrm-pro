@@ -1,12 +1,8 @@
 # Architecture decision records
 
-- [ADR 0039: Activity 2.0 product data and browser administration](0039-activity-product-parity.md).
-- [0040](0040-activity-mvp-registration.md) — регистрация MVP Activity
-  через существующую capability и установку OAuth.
-- [0041](0041-activity-tasks-through-gateway.md) — задачи панели Activity
-  только через Gateway с общей очередью в PostgreSQL.
-- [0042](0042-admin-crm-users-read.md) — пользователи amoCRM для админки
-  через listener worker с кэшем в памяти на 5 минут.
+ADR records a decision and its consequences. Runtime implementation gaps belong
+in [`../project-memory/BUGS.md`](../project-memory/BUGS.md); remaining product
+scope belongs in GitHub Issues.
 
 | ADR | Status | Decision |
 | --- | --- | --- |
@@ -42,10 +38,6 @@
 | [0031](0031-admin-sync-reconciliation.md) | Accepted | Обновление sync-квитанций перед транзакцией приёма admin-команды |
 | [0032](0032-lead-distribution-ownership-and-access.md) | Proposed | Распределение: владельцы данных, company/installation binding, права двух интерфейсов и технических операций |
 
-ADR records a decision and its consequences. Runtime implementation gaps belong
-in [`../project-memory/BUGS.md`](../project-memory/BUGS.md); remaining product
-scope belongs in GitHub Issues.
-
 - [ADR-0033](0033-distribution-signed-http-connection.md) — Proposed: signed HTTPS bridge подключения распределения, scoped grants и worker listener.
 - [ADR-0034](0034-distribution-durable-assignment-evidence.md) — Proposed: durable assignment, global guard и доказательства внешнего результата.
 
@@ -57,6 +49,14 @@ scope belongs in GitHub Issues.
 
 - [ADR-0038](0038-task-control-hybrid-integration.md) — Accepted (2026-10-15): Контроль задач,
   правила напрямую из TeamOS backend; Core — установка и мониторинг; два режима.
+
+- [ADR 0039: Activity 2.0 product data and browser administration](0039-activity-product-parity.md).
+- [0040](0040-activity-mvp-registration.md) — регистрация MVP Activity
+  через существующую capability и установку OAuth.
+- [0041](0041-activity-tasks-through-gateway.md) — задачи панели Activity
+  только через Gateway с общей очередью в PostgreSQL.
+- [0042](0042-admin-crm-users-read.md) — пользователи amoCRM для админки
+  через listener worker с кэшем в памяти на 5 минут.
 
 - [ADR-0047](0047-company-crm-read-boundary.md). Private company CRM reads, exact mTLS method ACL and atomic snapshots.
 
@@ -78,8 +78,8 @@ scope belongs in GitHub Issues.
 - [0058. Пакетная подписка аккаунта](0058-account-subscriptions.md).
 - [0059. Цены виджетов и шаг продления теста](0059-manager-product-tariffs.md).
 
-- [0061. Проверка установки при смене эпизода](0061-installation-review-continuity.md).
 - [0060. Две проверки лимита подписки](0060-subscription-seat-checks.md).
+- [0061. Проверка установки при смене эпизода](0061-installation-review-continuity.md).
 - [0062. Тариф amoCRM из виджета](0062-widget-account-license.md).
 - [0063. Отчёт по звонкам](0063-manager-call-report.md).
 - [0064. Фильтры лицензии и портрета](0064-manager-license-portrait-filters.md).
@@ -94,5 +94,9 @@ scope belongs in GitHub Issues.
 - [0071. Доступ партнёра и применение промокода](0071-partner-portal.md).
 - [0072. Партнёрская подписка на TOP](0072-partner-subscriptions.md).
 - [0073. Каталог и контакты администраторов](0073-partner-catalog-admin-contacts.md).
-- [ADR: явные артефакты выпуска Platform V1](platform-v1-release-artifacts.md).
+- [0074. Сведения в кабинете партнёра](0074-partner-scope-inventory.md).
 - [0075. Администраторы на обоих тарифах](0075-partner-admin-access.md).
+- [0076. Установки, диагностика и активность виджетов](0076-widget-lifecycle.md).
+- [0077. Лимиты входящих запросов виджетов в Core](0077-widget-rate-limits.md).
+
+- [ADR: явные артефакты выпуска Platform V1](platform-v1-release-artifacts.md).

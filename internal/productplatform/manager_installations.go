@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -40,41 +41,60 @@ type installationReview struct {
 }
 
 type managerInstallation struct {
-	TrialExtensionDays          int                  `json:"trial_extension_days,omitempty"`
-	WidgetVersion               *string              `json:"widget_version,omitempty"`
-	InstallerEmail              *string              `json:"installer_email,omitempty"`
-	InstalledBy                 *string              `json:"installed_by,omitempty"`
-	ID                          uuid.UUID            `json:"id"`
-	Account                     uuid.UUID            `json:"account_id"`
-	AmoAccount                  string               `json:"amo_account_id"`
-	Product                     uuid.UUID            `json:"product_id"`
-	ProductCode                 string               `json:"product_code"`
-	ProductName                 string               `json:"product_name"`
-	ProductLine                 string               `json:"product_line,omitempty"`
-	AccountDomain               *string              `json:"account_domain,omitempty"`
-	AccountName                 *string              `json:"account_name,omitempty"`
-	AccountClass                *string              `json:"account_classification,omitempty"`
-	AccountZone                 *string              `json:"account_time_zone,omitempty"`
-	Installation                uuid.UUID            `json:"core_installation_id"`
-	Generation                  int64                `json:"generation"`
-	Kind                        string               `json:"kind"`
-	InstalledAt                 time.Time            `json:"installed_at"`
-	RemovedAt                   *time.Time           `json:"removed_at"`
-	LastLifecycle               string               `json:"last_lifecycle_event"`
-	Lifecycle                   string               `json:"lifecycle"`
-	Authorization               string               `json:"authorization"`
-	Activation                  string               `json:"activation_status"`
-	Review                      installationReview   `json:"review"`
-	CRMWorkflow                 string               `json:"crm_workflow"`
-	Access                      accessState          `json:"access"`
-	Contact                     *installationContact `json:"contact,omitempty"`
-	ActivationPhoneAccountCount *int                 `json:"activation_phone_account_count,omitempty"`
-	Deal                        *installationDeal    `json:"deal,omitempty"`
-	Version                     int64                `json:"version"`
+	TrialExtensionDays          int                    `json:"trial_extension_days,omitempty"`
+	WidgetVersion               *string                `json:"widget_version,omitempty"`
+	WidgetVersionObservedAt     *time.Time             `json:"widget_version_observed_at,omitempty"`
+	FirstInstalledAt            time.Time              `json:"first_installed_at"`
+	LastConnectedAt             time.Time              `json:"last_connected_at"`
+	DisconnectReceivedAt        *time.Time             `json:"disconnect_received_at"`
+	ReinstallCount              int64                  `json:"reinstall_count"`
+	ObservedAt                  time.Time              `json:"observed_at"`
+	Disconnect                  installationDisconnect `json:"disconnect"`
+	InstallerEmail              *string                `json:"installer_email,omitempty"`
+	InstalledBy                 *string                `json:"installed_by,omitempty"`
+	ID                          uuid.UUID              `json:"id"`
+	Account                     uuid.UUID              `json:"account_id"`
+	AmoAccount                  string                 `json:"amo_account_id"`
+	Product                     uuid.UUID              `json:"product_id"`
+	ProductCode                 string                 `json:"product_code"`
+	ProductName                 string                 `json:"product_name"`
+	ProductLine                 string                 `json:"product_line,omitempty"`
+	AccountDomain               *string                `json:"account_domain,omitempty"`
+	AccountName                 *string                `json:"account_name,omitempty"`
+	AccountClass                *string                `json:"account_classification,omitempty"`
+	AccountZone                 *string                `json:"account_time_zone,omitempty"`
+	Installation                uuid.UUID              `json:"core_installation_id"`
+	Generation                  int64                  `json:"generation"`
+	Kind                        string                 `json:"kind"`
+	InstalledAt                 time.Time              `json:"installed_at"`
+	RemovedAt                   *time.Time             `json:"removed_at"`
+	LastLifecycle               string                 `json:"last_lifecycle_event"`
+	Lifecycle                   string                 `json:"lifecycle"`
+	Authorization               string                 `json:"authorization"`
+	Activation                  string                 `json:"activation_status"`
+	Review                      installationReview     `json:"review"`
+	CRMWorkflow                 string                 `json:"crm_workflow"`
+	Access                      accessState            `json:"access"`
+	Contact                     *installationContact   `json:"contact,omitempty"`
+	ActivationPhoneAccountCount *int                   `json:"activation_phone_account_count,omitempty"`
+	Deal                        *installationDeal      `json:"deal,omitempty"`
+	Version                     int64                  `json:"version"`
+}
+
+type installationDisconnect struct {
+	Status     string     `json:"status"`
+	Reason     string     `json:"reason,omitempty"`
+	HookReason string     `json:"hook_reason,omitempty"`
+	NextStep   string     `json:"next_step,omitempty"`
+	ReceivedAt *time.Time `json:"received_at,omitempty"`
+	CheckedAt  *time.Time `json:"checked_at,omitempty"`
+	CheckID    *uuid.UUID `json:"check_id,omitempty"`
 }
 
 type installationFilters struct {
 	Q, Review, Kind, LastLifecycle, Line, Activation, Access string
+	Authorization                                            string `json:"Authorization,omitempty"`
+	Sort                                                     string `json:"Sort,omitempty"`
 	Product                                                  *uuid.UUID
 	Account                                                  *uuid.UUID `json:"Account,omitempty"`
 	Lifecycle                                                string     `json:"Lifecycle,omitempty"`
@@ -87,6 +107,10 @@ type installationFilters struct {
 }
 
 func (f installationFilters) hash() [32]byte {
+	// Existing cursors cover installed_at and direction through Ascending.
+	if !strings.Contains(f.Sort, "last_connected_at") {
+		f.Sort = ""
+	}
 	body, _ := json.Marshal(f)
 	return sha256.Sum256(body)
 }
@@ -118,17 +142,51 @@ const installationColumns = `inst.id,inst.account_id,amo_account_id,product_id,p
 	i.current_domain,` + managerAccountName + `,p.classification,i.time_zone,
 	w.amo_user_id,w.name,w.phone,w.email,w.role,
 	d.status,d.deal_id,d.deal_host,d.reason,d.retry_version,j.status,j.available_at,d.title IS NULL,t.numeric_value,t.observed_at,
-	ep.installed_by::text,ep.installer_email,versions.widget_version,(SELECT trial_extension_days FROM platform_lifecycle.products WHERE id=inst.product_id)`
+	ep.installed_by::text,ep.installer_email,versions.widget_version,(SELECT trial_extension_days FROM platform_lifecycle.products WHERE id=inst.product_id),
+	versions.observed_at,COALESCE(first.first_installed_at,opened_at),` + installationLastConnectedExpr + `,
+	CASE WHEN inst.kind='observed' THEN 0 ELSE COALESCE(reinstalls.reinstall_count,0) END,
+	CASE WHEN closed_at IS NOT NULL THEN conn.uninstall_received_at
+		WHEN diag.kind='disconnect_received' THEN COALESCE(diag.received_at,diag.occurred_at)
+		ELSE diag.received_at END,diag.kind,diag.reason,diag.hook_reason,
+	diag.checked_at,diag.check_id,
+	GREATEST(opened_at,COALESCE(closed_at,'epoch'::timestamptz),COALESCE(versions.observed_at,'epoch'::timestamptz),
+		COALESCE(diag.occurred_at,'epoch'::timestamptz),` + installationLastConnectedExpr + `)`
 
-const installationFrom = ` FROM platform_manager.installation_directory inst ` + installationProfileJoins
+const installationLastConnectedExpr = `COALESCE(conn.last_connected_at,opened_at)`
+
+// Count the filtered queue before loading per-episode diagnostics and deals.
+// The read-only repeatable-read transaction keeps both queries on one snapshot.
+const installationFilterFrom = ` FROM platform_manager.installation_directory inst
+	LEFT JOIN platform_manager.subscription_terms USING(account_id,product_id)
+	LEFT JOIN platform_manager.observed_account_identities i USING(account_id)
+	LEFT JOIN platform_manager.account_profiles p USING(account_id)
+	LEFT JOIN platform_manager.installation_contacts w ON w.episode_id=inst.id
+`
+
+const installationFrom = installationFilterFrom + installationProfileJoins
 
 const installationProfileJoins = `
 	LEFT JOIN (SELECT id,installed_by,installer_email FROM platform_lifecycle.episodes) ep ON ep.id=inst.id
-	LEFT JOIN platform_manager.installation_widget_versions versions USING(installation_id,generation)
-	LEFT JOIN platform_manager.subscription_terms USING(account_id,product_id)
-	LEFT JOIN platform_manager.account_identities i USING(account_id)
-	LEFT JOIN platform_manager.account_profiles p USING(account_id)
-	LEFT JOIN platform_manager.installation_contacts w ON w.episode_id=inst.id
+	LEFT JOIN (SELECT installation_id,min(opened_at) AS first_installed_at
+		FROM platform_lifecycle.episodes GROUP BY installation_id) first ON first.installation_id=inst.installation_id
+	LEFT JOIN (SELECT pair.account_id AS reinstall_account_id,pair.product_id AS reinstall_product_id,
+			count(DISTINCT h.episode_id) AS reinstall_count
+		FROM platform_lifecycle.history h
+		JOIN platform_lifecycle.episodes e ON e.id=h.episode_id
+		JOIN platform_lifecycle.account_products pair ON pair.installation_id=e.installation_id
+		WHERE h.kind='reinstalled' AND e.generation>1
+		GROUP BY pair.account_id,pair.product_id) reinstalls
+		ON reinstalls.reinstall_account_id=inst.account_id AND reinstalls.reinstall_product_id=inst.product_id
+	LEFT JOIN (SELECT h.episode_id,
+			max(h.occurred_at) FILTER (WHERE h.kind IN ('installed','reinstalled','reauthorized')) AS last_connected_at,
+			max(h.received_at) FILTER (WHERE h.kind='uninstalled') AS uninstall_received_at
+		FROM platform_lifecycle.history h GROUP BY h.episode_id) conn ON conn.episode_id=inst.id
+	LEFT JOIN platform_manager.installation_widget_versions versions ON versions.installation_id=inst.installation_id AND versions.generation=inst.generation
+	LEFT JOIN LATERAL (SELECT d.kind,d.reason,d.hook_reason,d.occurred_at,d.received_at,d.check_id,
+		CASE WHEN d.kind='disconnect_received' THEN NULL ELSE d.occurred_at END AS checked_at
+		FROM platform_lifecycle.current_disconnect d
+		WHERE d.installation_id=inst.installation_id AND d.generation=inst.generation
+		ORDER BY COALESCE(d.received_at,d.occurred_at) DESC,(d.kind='disconnect_received') ASC,d.occurred_at DESC,d.event_id DESC LIMIT 1) diag ON true
 	LEFT JOIN platform_manager.installation_deals d ON d.episode_id=inst.id
 	LEFT JOIN platform_jobs.jobs j ON j.id=d.episode_id
 	LEFT JOIN platform_manager.account_tariff_fields t ON t.account_id=inst.account_id AND t.field='tariff_id'`
@@ -136,6 +194,7 @@ const installationProfileJoins = `
 const installationListWhere = `
 	WHERE ($1='' OR strpos(amo_account_id::text, $1)>0 OR strpos(lower(product_name), lower($1))>0
 		OR strpos(lower(product_code), lower($1))>0 OR strpos(lower(i.current_domain), lower($1))>0
+		OR EXISTS (SELECT FROM platform_manager.account_domains alias WHERE alias.account_id=inst.account_id AND strpos(lower(alias.domain),lower($1))>0)
 		OR strpos(lower(` + managerAccountName + `), lower($1))>0
 		OR strpos(lower(w.name),lower($1))>0 OR strpos(lower(w.email),lower($1))>0
 		OR ($1 ~ '^[0-9()+ .-]+$' AND length(regexp_replace($1,'[^0-9]','','g'))>=3
@@ -150,7 +209,8 @@ const installationListWhere = `
 	  AND ($8::timestamptz IS NULL OR opened_at >= $8)
 	  AND ($9::timestamptz IS NULL OR opened_at < $9)
 	  AND ($11::uuid IS NULL OR inst.account_id=$11)
-	  AND ($12='' OR lifecycle=$12)`
+	  AND ($12='' OR lifecycle=$12)
+	  AND ($14='' OR inst."authorization"=$14)`
 
 func scanManagerInstallation(row pgx.Row, now time.Time, requireKnownTariff bool) (managerInstallation, error) {
 	var item managerInstallation
@@ -161,15 +221,61 @@ func scanManagerInstallation(row pgx.Row, now time.Time, requireKnownTariff bool
 	var dealVersion *int
 	var nextRun, tariffObservedAt *time.Time
 	var tariffID *int64
+	var versionObservedAt, diagCheckedAt *time.Time
+	var diagKind, diagReason, diagHookReason *string
+	var diagCheckID *uuid.UUID
 	var unreserved bool
 	err := row.Scan(&item.ID, &item.Account, &account, &item.Product, &item.ProductCode, &item.ProductName, &item.ProductLine,
 		&item.Installation, &item.Generation, &item.Kind, &item.InstalledAt, &item.RemovedAt, &item.LastLifecycle,
 		&item.Lifecycle, &item.Authorization, &item.Review.By, &item.Review.At, &access.until, &access.source,
 		&access.version, &item.Version, &access.packageUntil, &item.AccountDomain, &item.AccountName, &item.AccountClass, &item.AccountZone,
 		&userID, &name, &phone, &email, &role, &dealState, &dealID, &dealHost, &dealReason, &dealVersion, &jobState, &nextRun,
-		&unreserved, &tariffID, &tariffObservedAt, &item.InstalledBy, &item.InstallerEmail, &item.WidgetVersion, &item.TrialExtensionDays)
+		&unreserved, &tariffID, &tariffObservedAt, &item.InstalledBy, &item.InstallerEmail, &item.WidgetVersion, &item.TrialExtensionDays,
+		&versionObservedAt, &item.FirstInstalledAt, &item.LastConnectedAt, &item.ReinstallCount, &item.DisconnectReceivedAt,
+		&diagKind, &diagReason, &diagHookReason, &diagCheckedAt, &diagCheckID, &item.ObservedAt)
 	if err != nil {
 		return item, err
+	}
+	item.WidgetVersionObservedAt = managerUTC(versionObservedAt)
+	item.FirstInstalledAt, item.LastConnectedAt, item.ObservedAt = item.FirstInstalledAt.UTC(), item.LastConnectedAt.UTC(), item.ObservedAt.UTC()
+	item.DisconnectReceivedAt = managerUTC(item.DisconnectReceivedAt)
+	item.Disconnect = installationDisconnect{Status: "not_reported", ReceivedAt: item.DisconnectReceivedAt}
+	// Inventory can mark a row as absent before the uninstall event arrives.
+	// Only a closed episode proves that removal has been confirmed.
+	if item.Lifecycle == "removed" && item.RemovedAt != nil {
+		item.Disconnect.Status = "confirmed"
+		item.Disconnect.NextStep = "Удаление подтверждено. Новая установка начнёт отдельный эпизод."
+	} else if item.Lifecycle == "removed" {
+		item.Disconnect.Status = "unknown"
+		item.Disconnect.NextStep = "Проверьте историю установки. Подтверждение удаления ещё не получено."
+	} else if diagKind != nil {
+		switch *diagKind {
+		case "disconnect_received":
+			item.Disconnect.Status = "received"
+			item.Disconnect.NextStep = "Дождитесь завершения проверки или обновите данные позже."
+		case "disconnect_review":
+			item.Disconnect.Status = "review"
+			item.Disconnect.NextStep = "Проверьте права и виджет в amoCRM. При отзыве OAuth клиенту нужно восстановить доступ."
+		case "disconnect_access_retained":
+			item.Disconnect.Status = "access_retained"
+			item.Disconnect.NextStep = "Доступ сохранён. Убедитесь, что виджет активен в amoCRM."
+		case "disconnect_oauth_revoked":
+			item.Disconnect.Status = "oauth_revoked"
+			item.Disconnect.NextStep = "Виджет остаётся установленным. Клиенту нужна повторная авторизация OAuth."
+		case "disconnect_superseded":
+			item.Disconnect.Status = "superseded"
+			item.Disconnect.NextStep = "Сигнал устарел после новой авторизации; проверьте текущее подключение."
+		default:
+			item.Disconnect.Status = "unknown"
+		}
+		if diagReason != nil {
+			item.Disconnect.Reason = *diagReason
+		}
+		if diagHookReason != nil {
+			item.Disconnect.HookReason = *diagHookReason
+		}
+		item.Disconnect.CheckedAt = managerUTC(diagCheckedAt)
+		item.Disconnect.CheckID = diagCheckID
 	}
 	item.AmoAccount = strconv.FormatInt(account, 10)
 	item.InstalledAt = item.InstalledAt.UTC()
@@ -259,10 +365,21 @@ func (s managerStore) list(ctx context.Context, actor managerActor, filters inst
 	page.SnapshotAt = page.SnapshotAt.UTC()
 	args := []any{filters.Q, filters.Kind, filters.LastLifecycle, filters.Product, filters.Line, filters.Activation,
 		filters.Access, filters.start, filters.before, page.SnapshotAt, filters.Account, filters.Lifecycle}
+	const reviewMatch = `($13='' OR (inst.kind<>'observed' AND (reviewed_by IS NOT NULL) = ($13='reviewed')))`
+	args = append(args, filters.Review, filters.Authorization)
+	var selected, opposite int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FILTER(WHERE `+reviewMatch+`), count(*) FILTER(WHERE NOT `+reviewMatch+`)
+		`+installationFilterFrom+installationListWhere+` AND ($13='' OR inst.kind<>'observed')`, args...).Scan(&selected, &opposite); err != nil {
+		return page, installationSeek{}, err
+	}
+	if selected > managerSnapshotRows {
+		return page, installationSeek{}, errManagerQueryTooBroad
+	}
+	sortExpr := installationSortExpr(filters.Sort)
 	rows, err := tx.Query(ctx, `SELECT `+installationColumns+installationFrom+installationListWhere+`
-		AND ($13='' OR (inst.kind<>'observed' AND (reviewed_by IS NOT NULL) = ($13='reviewed')))
-		ORDER BY `+installationOrder(filters.Ascending, "opened_at", "inst.id")+` LIMIT $14`,
-		append(args, filters.Review, managerSnapshotRows+1)...)
+		AND `+reviewMatch+`
+		ORDER BY `+installationOrder(filters.Ascending, sortExpr, "inst.id")+` LIMIT $15`,
+		append(args, managerSnapshotRows+1)...)
 	if err != nil {
 		return page, installationSeek{}, err
 	}
@@ -284,11 +401,6 @@ func (s managerStore) list(ctx context.Context, actor managerActor, filters inst
 	page.Summary.Unreviewed = page.Summary.Total - page.Summary.Reviewed
 	counts := page.Summary
 	if filters.Review != "" {
-		var opposite int
-		if err := tx.QueryRow(ctx, `SELECT count(*)`+installationFrom+installationListWhere+
-			` AND inst.kind<>'observed' AND (reviewed_by IS NOT NULL) <> ($13='reviewed')`, append(args, filters.Review)...).Scan(&opposite); err != nil {
-			return page, installationSeek{}, err
-		}
 		counts.Total += opposite
 		if filters.Review == "reviewed" {
 			counts.Unreviewed = opposite
@@ -318,7 +430,7 @@ func (s managerStore) list(ctx context.Context, actor managerActor, filters inst
 	if err := s.saveInstallationSnapshot(ctx, snapshot, actor, queryHash, scopeHash, page, items); err != nil {
 		return page, installationSeek{}, err
 	}
-	return page, nextInstallationSeek(snapshot, page.Items), nil
+	return page, nextInstallationSeek(snapshot, page.Items, filters.Sort), nil
 }
 
 func installationOrder(ascending bool, timestamp, id string) string {
@@ -328,9 +440,20 @@ func installationOrder(ascending bool, timestamp, id string) string {
 	return timestamp + " DESC," + id + " DESC"
 }
 
-func nextInstallationSeek(snapshot uuid.UUID, page []managerInstallation) installationSeek {
+func installationSortExpr(sort string) string {
+	if strings.Contains(sort, "last_connected_at") {
+		return installationLastConnectedExpr
+	}
+	return "opened_at"
+}
+
+func nextInstallationSeek(snapshot uuid.UUID, page []managerInstallation, sort string) installationSeek {
 	last := page[len(page)-1]
-	return installationSeek{Snapshot: snapshot, At: last.InstalledAt, ID: last.ID}
+	at := last.InstalledAt
+	if strings.Contains(sort, "last_connected_at") {
+		at = last.LastConnectedAt
+	}
+	return installationSeek{Snapshot: snapshot, At: at, ID: last.ID}
 }
 
 type installationSnapshotItem struct {
@@ -358,6 +481,10 @@ func continueInstallations(ctx context.Context, tx pgx.Tx, actor managerActor, f
 	if filters.Ascending {
 		comparison = ">"
 	}
+	seekColumn := "installed_at"
+	if strings.Contains(filters.Sort, "last_connected_at") {
+		seekColumn = "last_connected_at"
+	}
 	var rows pgx.Rows
 	if filters.Page > 0 {
 		start := (filters.Page - 1) * filters.Limit
@@ -368,8 +495,8 @@ func continueInstallations(ctx context.Context, tx pgx.Tx, actor managerActor, f
 	} else {
 		rows, err = tx.Query(ctx, `
 		SELECT item FROM platform_manager.snapshot_items
-		WHERE snapshot_id=$1 AND (installed_at,episode_id)`+comparison+`($2,$3)
-		ORDER BY `+installationOrder(filters.Ascending, "installed_at", "episode_id")+` LIMIT $4`,
+		WHERE snapshot_id=$1 AND (`+seekColumn+`,episode_id)`+comparison+`($2,$3)
+		ORDER BY `+installationOrder(filters.Ascending, seekColumn, "episode_id")+` LIMIT $4`,
 			after.Snapshot, after.At, after.ID, filters.Limit+1)
 	}
 	if err != nil {
@@ -395,7 +522,7 @@ func continueInstallations(ctx context.Context, tx pgx.Tx, actor managerActor, f
 		return page, installationSeek{}, err
 	}
 	if len(items) > filters.Limit {
-		return page, nextInstallationSeek(after.Snapshot, page.Items), nil
+		return page, nextInstallationSeek(after.Snapshot, page.Items, filters.Sort), nil
 	}
 	return page, installationSeek{}, nil
 }
@@ -443,10 +570,10 @@ func (s managerStore) saveInstallationSnapshot(ctx context.Context, id uuid.UUID
 		return err
 	}
 	_, err = tx.CopyFrom(ctx, pgx.Identifier{"platform_manager", "snapshot_items"},
-		[]string{"snapshot_id", "installed_at", "episode_id", "item", "ordinal"},
+		[]string{"snapshot_id", "installed_at", "last_connected_at", "episode_id", "item", "ordinal"},
 		pgx.CopyFromSlice(len(items), func(i int) ([]any, error) {
 			item := items[i]
-			return []any{id, item.InstalledAt, item.ID, installationSnapshotItem{item, page.QueueCounts}, i + 1}, nil
+			return []any{id, item.InstalledAt, item.LastConnectedAt, item.ID, installationSnapshotItem{item, page.QueueCounts}, i + 1}, nil
 		}))
 	if err != nil {
 		return err

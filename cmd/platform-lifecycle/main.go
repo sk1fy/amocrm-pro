@@ -18,7 +18,7 @@ import (
 	"github.com/sk1fy/amocrm-pro/internal/productplatform/storage"
 )
 
-const usage = "usage: platform-lifecycle bootstrap-core|bootstrap-platform MANIFEST or replay INSTALLATION_UUID FIRST LAST or snapshot-delegation INSTALLATION_UUID INTEGRATION_UUID"
+const usage = "usage: platform-lifecycle bootstrap-core|bootstrap-platform MANIFEST or replay-diagnostic|replay-usage INSTALLATION_UUID EVENT_UUID or replay INSTALLATION_UUID FIRST LAST or snapshot-delegation INSTALLATION_UUID INTEGRATION_UUID"
 
 func main() {
 	if buildinfo.PrintVersion(os.Args, os.Stdout) {
@@ -76,7 +76,7 @@ func run(args []string) error {
 		}
 		fmt.Println(digest)
 		return nil
-	case "replay", "snapshot-delegation":
+	case "replay", "replay-diagnostic", "replay-usage", "snapshot-delegation":
 		return coreOperation(ctx, dsn, args)
 	default:
 		return errors.New(usage)
@@ -94,6 +94,19 @@ func coreOperation(ctx context.Context, dsn string, args []string) error {
 	}
 	defer pool.Close()
 	store := corelifecycle.NewStore(pool)
+	if args[0] == "replay-diagnostic" || args[0] == "replay-usage" {
+		if len(args) != 3 {
+			return errors.New(usage)
+		}
+		event, err := uuid.Parse(args[2])
+		if err != nil || event == uuid.Nil {
+			return errors.New("valid event UUID required")
+		}
+		if args[0] == "replay-usage" {
+			return store.ReplayUsage(ctx, installation, event)
+		}
+		return store.ReplayDiagnostic(ctx, installation, event)
+	}
 	if args[0] == "replay" {
 		if len(args) != 4 {
 			return errors.New(usage)

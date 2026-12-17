@@ -31,7 +31,7 @@ dashboard и alert rules. Целевой Grafana/Alertmanager в этой зад
 | Установки / аккаунты | 1 installation / 1 account | Первый пилот |
 | История | default `retention_days=7` (настройки 2–30 не менять) | ADR-0016, Settings |
 | Сотрудники на панель | ≤100 | directory/query limit |
-| Concurrent widget readers | 8 | `WIDGET_INSTALLATION_RATE_PER_SECOND=10`, burst 20, gRPC `MaxConcurrent=32`; консервативно ниже in-flight при Panel P95 1.2s |
+| Concurrent widget readers | 8 | На момент пилота `WIDGET_INSTALLATION_RATE_PER_SECOND=10`, burst 20, gRPC `MaxConcurrent=32`. Расчёт при Panel P95 1.2s. [Текущие настройки](../runbooks/widget-capacity.md#configuration) |
 | Объём событий | envelope REL-02, не «миллионы» | `small_department` 2 240 … `many_employees` 35 000 строк / 7 суток / 100 сотрудников |
 
 Живой amoCRM и целевой хост этот контракт не подтверждают.

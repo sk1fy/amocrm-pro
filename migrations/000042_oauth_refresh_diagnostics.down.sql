@@ -1,0 +1,13 @@
+ALTER TABLE oauth_credentials
+    DROP CONSTRAINT oauth_credentials_refresh_failure_complete,
+    DROP CONSTRAINT oauth_credentials_refresh_failure_version,
+    DROP CONSTRAINT oauth_credentials_refresh_failure_status,
+    DROP CONSTRAINT oauth_credentials_refresh_failure_category,
+    DROP CONSTRAINT oauth_credentials_refresh_failure_operation,
+    DROP COLUMN last_failure_at,
+    DROP COLUMN last_failure_token_version,
+    DROP COLUMN last_failure_status,
+    DROP COLUMN last_failure_category,
+    DROP COLUMN last_failure_operation,
+    DROP COLUMN refresh_uncertain,
+    DROP COLUMN refresh_retry_after

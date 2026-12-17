@@ -96,6 +96,15 @@ func (s managerStore) mutate(ctx context.Context, cmd managerCommand, input any,
 	if err := requireCommandScope(ctx, tx, cmd.Kind, nil, account, product); err != nil {
 		return outcome, err
 	}
+	// Persist only the original AccountDetail shape. Renewal and profile
+	// observations are freshly read on GET; they must not become a permanent
+	// copy of contact metadata in a receipt or break a rolled-back BFF.
+	if (cmd.Kind == profileCommandKind || cmd.Kind == subscriptionCommandKind) && outcome.status == http.StatusOK {
+		outcome.body, err = legacyManagerFields(outcome.body)
+		if err != nil {
+			return managerOutcome{}, err
+		}
+	}
 	if _, err := tx.Exec(ctx, `UPDATE platform_manager.commands SET status=$2,response=$3,etag=$4 WHERE id=$1`,
 		cmd.ID, outcome.status, outcome.body, outcome.etag); err != nil {
 		return outcome, err

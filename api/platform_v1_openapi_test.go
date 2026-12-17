@@ -15,7 +15,7 @@ func TestPlatformV1OpenAPIContract(t *testing.T) {
 	for path, item := range document.Paths.Map() {
 		for method, operation := range item.Operations() {
 			switch path {
-			case "/api/v1/widget/platform-access-proof", "/api/v1/widget/activation", "/api/v1/widget/account-license":
+			case "/api/v1/widget/platform-access-proof", "/api/v1/widget/activation", "/api/v1/widget/account-license", "/api/v1/widget/usage":
 				if operation.Security == nil || len(*operation.Security) != 2 {
 					t.Fatal("Core proof issuance requires one of the existing widget credentials")
 				}
@@ -28,7 +28,7 @@ func TestPlatformV1OpenAPIContract(t *testing.T) {
 				assertPlatformSecurity(t, operation, "widgetProof")
 			case "/v1/installations/{id}/activation":
 				assertPlatformSecurity(t, operation, "activationProof")
-			case "/internal/platform/v1/widget-catalog", "/internal/platform/v1/core-events", "/internal/platform/v1/activation", "/internal/platform/v1/installations/account-license", "/internal/platform/v1/installer-email":
+			case "/internal/platform/v1/widget-catalog", "/internal/platform/v1/core-events", "/internal/platform/v1/core-diagnostics", "/internal/platform/v1/activation", "/internal/platform/v1/installations/account-license", "/internal/platform/v1/installer-email", "/internal/platform/v1/widget-usage":
 				assertPlatformSecurity(t, operation, "coreService")
 			case "/internal/platform/v1/amo-market/snapshots":
 				assertPlatformSecurity(t, operation, "adminService")
@@ -107,6 +107,31 @@ func TestPlatformV1LifecycleExamples(t *testing.T) {
 				t.Fatal("accepted raw provider payload")
 			}
 		})
+	}
+}
+
+func TestPlatformV1ExtendedLifecycleExampleIsBackwardCompatible(t *testing.T) {
+	document := loadPlatformV1(t)
+	schema := document.Paths.Find("/internal/platform/v1/core-events").Post.RequestBody.Value.Content["application/json"].Schema.Value
+	raw, err := os.ReadFile(filepath.Join("testdata", "platform-v1", "uninstalled-extended.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var event map[string]any
+	if err := json.Unmarshal(raw, &event); err != nil {
+		t.Fatal(err)
+	}
+	if err := schema.VisitJSON(event, openapi3.EnableFormatValidation()); err != nil {
+		t.Fatal(err)
+	}
+	if event["hook_reason"] != "last_admin_user_access_revoked" || event["received_at"] != "2026-10-01T12:03:00Z" {
+		t.Fatal("extended disconnect fields were lost")
+	}
+	delete(event, "received_at")
+	delete(event, "check_id")
+	delete(event, "hook_reason")
+	if err := schema.VisitJSON(event, openapi3.EnableFormatValidation()); err != nil {
+		t.Fatalf("old message without optional fields rejected: %v", err)
 	}
 }
 

@@ -32,3 +32,19 @@ func callbackOutcomeOf(err error) callbackOutcome {
 	}
 	return callbackUncertain
 }
+
+type callbackStageError struct {
+	stage string
+	cause error
+}
+
+func (e callbackStageError) Error() string { return e.cause.Error() }
+func (e callbackStageError) Unwrap() error { return e.cause }
+
+func callbackStage(err error) string {
+	var staged callbackStageError
+	if errors.As(err, &staged) {
+		return staged.stage
+	}
+	return ""
+}

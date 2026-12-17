@@ -19,8 +19,7 @@ const widgetAccountLicensePath = "/api/v1/widget/account-license"
 
 type accountLicenseReceiptKey struct{}
 
-func registerWidgetAccountLicense(router chi.Router,
-	scopeFor func(context.Context, widgetauth.Principal, time.Time) (wire.ActivationScope, error),
+func registerWidgetAccountLicense(router chi.Router, store *corelifecycle.Store,
 	report func(context.Context, wire.AccountLicenseRequest) error,
 	protect func(bool, http.Handler) http.Handler, cors func(http.Handler) http.Handler,
 ) {
@@ -48,12 +47,17 @@ func registerWidgetAccountLicense(router chi.Router,
 			return
 		}
 		receivedAt := ctx.Value(accountLicenseReceiptKey{}).(time.Time)
-		scope, err := scopeFor(ctx, principal, receivedAt)
+		scope, err := store.AccountLicenseScope(ctx, principal, receivedAt)
 		if errors.Is(err, corelifecycle.ErrAccessProofDenied) || errors.Is(err, corelifecycle.ErrAccessProofPolicy) {
 			platformaccess.WriteError(w, ctx, http.StatusNotFound, "account_license_unavailable", 0)
 			return
 		}
-		if err != nil || report(ctx, wire.AccountLicenseRequest{Scope: scope, ReceivedAt: receivedAt, Hints: hints}) != nil {
+		if err == nil {
+			err = store.WithCurrentAuthorization(ctx, scope, func(ctx context.Context) error {
+				return report(ctx, wire.AccountLicenseRequest{Scope: scope, ReceivedAt: receivedAt, Hints: hints})
+			})
+		}
+		if err != nil {
 			platformaccess.WriteError(w, ctx, http.StatusServiceUnavailable, "account_license_unavailable", 2)
 			return
 		}

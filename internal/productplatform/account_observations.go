@@ -65,6 +65,7 @@ type sourceScope struct {
 const validAccountObservationScope = `current AND effective_authorization='authorized' AND generation>0 AND authorization_sequence>0`
 
 type accountScopeReader interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
 
@@ -512,17 +513,19 @@ func publishAccountObservation(ctx context.Context, tx pgx.Tx, p accountRefreshP
 			return outcome, err
 		}
 	}
-	_, err := tx.Exec(ctx, `
-		WITH observed AS (
-			INSERT INTO platform_manager.account_identities(account_id,current_domain,display_name,time_zone,observed_at)
-			VALUES($1,$2,$3,$4,$5)
-			ON CONFLICT(account_id) DO UPDATE SET current_domain=EXCLUDED.current_domain,
-				display_name=EXCLUDED.display_name,time_zone=EXCLUDED.time_zone,observed_at=EXCLUDED.observed_at
-			WHERE platform_manager.account_identities.observed_at<=EXCLUDED.observed_at
-			RETURNING account_id,current_domain
-		)
-		INSERT INTO platform_manager.account_domains(account_id,domain)
-		SELECT account_id,current_domain FROM observed ON CONFLICT DO NOTHING`, p.Account,
+	accepted, err := storeObservedDomain(ctx, tx, p.Account, obs.Identity.Domain, "amocrm", obs.At)
+	if err != nil {
+		return outcome, err
+	}
+	if !accepted {
+		return queue.Outcome{FailureCode: accountSourceChanged}, nil
+	}
+	_, err = tx.Exec(ctx, `
+		INSERT INTO platform_manager.account_identities(account_id,current_domain,display_name,time_zone,observed_at)
+		VALUES($1,$2,$3,$4,$5)
+		ON CONFLICT(account_id) DO UPDATE SET current_domain=EXCLUDED.current_domain,
+			display_name=EXCLUDED.display_name,time_zone=EXCLUDED.time_zone,observed_at=EXCLUDED.observed_at
+		WHERE platform_manager.account_identities.observed_at<=EXCLUDED.observed_at`, p.Account,
 		obs.Identity.Domain, obs.Identity.Name, obs.Identity.TimeZone, obs.At)
 	return outcome, err
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"mime"
@@ -244,13 +245,19 @@ func (m managerHTTP) account(w http.ResponseWriter, r *http.Request, env manager
 	if env.Actor.Grants["clients.write"] {
 		origin = m.options.CorePublicOrigin
 	}
-	body, version, err := readAccountDetailWithReauthorization(r.Context(), m.store.pool, id, capabilities, origin)
+	var body json.RawMessage
+	var version int64
+	if managerLifecycleEnabled(r, env) {
+		body, version, err = readAccountDetailConfigured(r.Context(), m.store.pool, id, capabilities, origin, m.options.freeWidgetConfig())
+	} else {
+		body, version, err = readAccountDetailWithReauthorization(r.Context(), m.store.pool, id, capabilities, origin)
+	}
 	if err != nil {
 		writeManagerStoreError(w, env.RequestID, err)
 		return
 	}
-	w.Header().Set("ETag", managerETag(version))
-	writeLifecycleJSON(w, http.StatusOK, body)
+	etag := managerETag(version)
+	writeManagerLifecycleOutcome(w, r, env, managerOutcome{status: http.StatusOK, etag: &etag, body: body})
 }
 
 func (m managerHTTP) crmUsers(w http.ResponseWriter, r *http.Request, env managerEnvelope) {

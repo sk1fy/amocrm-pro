@@ -105,7 +105,7 @@ Admin bridge остаётся для импорта локального кат�
 TeamOS/Core. Динамические отделы TeamOS в standalone не поддерживаются.
 
 Нормативные DTO, матрица прав, сроки свежести, версии, совместимость и сценарии:
-[контракт R00](../../../team-os-backend/docs/integrations/task-control-r00-architecture.md).
+[контракт R00](https://github.com/sk1fy/team-os-backend/blob/main/docs/integrations/task-control-r00-architecture.md).
 Примеры в нём — целевой контракт для R01–R11, не обещание уже работающих endpoint.
 
 ## Режимы, публикация и откат
@@ -168,7 +168,7 @@ backend amoauth/amo_widget_session/amo_admin_self_login, существующи�
 Core widgetauth и мониторинга. Сам факт наличия кода не подтверждает настройку
 конкретной установки или применимость JWT на живом аккаунте.
 
-[КТ-01.02: модель и контракт](../../../team-os-backend/docs/integrations/task-control-contract.md).
+[КТ-01.02: модель и контракт](https://github.com/sk1fy/team-os-backend/blob/main/docs/integrations/task-control-contract.md).
 Релизное продолжение заменено задачами R00–R11 в [КТ-01](https://app.clickup.com/t/869fhtvqm).
 После R00: R02 права, R06 lifecycle и R01 runtime; R03 provider; R11 динамика;
 R04 импорт, R05 история, R07 диагностика, R08 регрессия; R09 приёмка; R10 выпуск.

@@ -6,6 +6,9 @@
 [ADR-0011](0011-activity-authorization-budget.md). Enable/disable интеграции,
 pilot Activity, pause consumer и live policy уже существуют и не заменяются.
 
+[ADR-0076](0076-widget-lifecycle.md) описывает локальный кандидат с диагностикой
+отключения, поколениями установок и ревизиями авторизации.
+
 ## Решение
 
 Доступ и удаление данных разделены. Operator CLI меняет status интеграции или

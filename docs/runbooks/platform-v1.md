@@ -295,11 +295,11 @@ DATABASE_URL="$CORE_OPERATOR_DSN" platform-lifecycle bootstrap-core pilot.json
 разработчика. Прокси должен передавать параметры запроса в Core API без
 записи строки запроса в журнал.
 
-Отключите один из виджетов в тестовом аккаунте. После проверки подписи и
-подтверждения отзыва доступа Core передаст в Platform событие удаления.
-В кабинете менеджеров откройте «Установки» → «Подробнее» и сверьте поле
-«Удалена» со временем приёма хука. Повторная установка открывает новый
-эпизод. Повторите проверку для остальных виджетов.
+Отключите один из виджетов в тестовом аккаунте и сверьте сигнал и результат
+проверки по [runbook жизненного цикла](widget-lifecycle.md). Локальный кандидат
+записывает результат проверки OAuth и списка виджетов как диагностику.
+Даже явный отказ refresh или `false` в списке виджетов сами по себе
+не закрывают эпизод. Повторите проверку для остальных виджетов.
 
 В Admin откройте историю аккаунта. Каждая принятая подписанная доставка
 записывается с серверным временем. Повторы до запуска одной проверки могут
@@ -312,6 +312,7 @@ DATABASE_URL="$CORE_OPERATOR_DSN" platform-lifecycle bootstrap-core pilot.json
 | `disconnect.already_closed` | Повтор после закрытия, прежняя дата сохранена |
 | `disconnect.superseded` | Проверка устарела из-за закрытия или новой авторизации |
 | `disconnect.access_retained` | amoCRM принимает текущий доступ |
+| `disconnect.oauth_revoked` | OAuth отклонён, независимая проверка показала активный виджет |
 | `disconnect.review` | Требуется сверка, проверка не завершена или отсутствует история установки |
 | `installation.uninstall` | Установка закрыта, для хука время приёма находится в `metadata.received_at` |
 
@@ -322,28 +323,27 @@ DATABASE_URL="$CORE_OPERATOR_DSN" platform-lifecycle bootstrap-core pilot.json
 после новой установки, текущее разрешение проверяется заново. Старые задачи
 из очереди до обновления не воспроизводите для заполнения истории.
 
-При ответе `401` Core пробует обновить токен. Дата удаления
-записывается после явного отказа в обновлении актуального refresh-токена.
-Хук, полученный во время проверки, сохраняется для следующей проверки.
-Для диагностики проверьте задачу `oauth.disconnect` и доставку
-`platform.lifecycle_delivery` в Core.
-
 Проверьте поле `result.outcome` завершённой задачи. Значение `confirmed`
-означает, что Core закрыл установку. При `superseded` сигнал устарел,
-при `access_retained` amoCRM подтвердила доступ. Для старых задач без
-результата проверяйте запись `amo_disconnect_confirmed` в журнале.
-Ответ 401 без явного `invalid_grant` при обновлении не доказывает отзыв.
+указывает на уже зарегистрированное закрытие. При `superseded` сигнал устарел,
+при `access_retained` amoCRM подтвердила доступ, при `review` нужно сверить
+`result.reason`. Для старых задач без результата проверяйте запись
+`amo_disconnect_confirmed` в журнале. Доставку диагностических событий
+проверяйте отдельно в `platform.lifecycle_delivery`.
 
 При срабатывании `WidgetDisconnectNeedsReview` (правило требует подключения
-к Prometheus worker) проверьте исчерпанные попытки без вывода данных OAuth.
+к Prometheus worker) проверьте незакрытые установки с ошибкой или результатом
+`review`, исключая проверки, после которых уже прошла новая авторизация
+или получен более свежий определённый результат.
 
 ```sql
 SELECT j.id, j.created_at, g.code, i.status, c.closed, c.authorization_sequence,
-       j.resource_id AS signal_sequence
+       j.resource_id AS signal_sequence, j.result->>'reason' AS reason
 FROM jobs j JOIN installations i ON i.id = j.installation_id
 JOIN integrations g ON g.id = i.integration_id
 JOIN platform_lifecycle_cursors c ON c.installation_id = i.id
-WHERE j.type = 'oauth.disconnect' AND j.status = 'dead'
+WHERE j.type = 'oauth.disconnect' AND NOT c.closed
+  AND (j.status IN ('dead', 'failed')
+       OR (j.status = 'completed' AND j.result->>'outcome' = 'review'))
 ORDER BY j.created_at DESC LIMIT 50;
 ```
 
