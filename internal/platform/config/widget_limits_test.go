@@ -14,7 +14,7 @@ func TestWidgetLimitAndWorkerFairnessDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a.WidgetIntegrationRate != 100 || a.WidgetIntegrationBurst != 200 || a.WidgetInstallationRate != 10 ||
+	if a.WidgetIntegrationRate != 150 || a.WidgetIntegrationBurst != 200 || a.WidgetInstallationRate != 15 ||
 		a.WidgetInstallationBurst != 20 || a.WidgetLimiterInactiveTTL != 10*time.Minute || a.WidgetLimiterMaxEntries != 10_000 {
 		t.Fatalf("unexpected widget defaults: %+v", a)
 	}

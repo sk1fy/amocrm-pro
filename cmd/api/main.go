@@ -35,6 +35,7 @@ import (
 	"github.com/sk1fy/amocrm-pro/internal/widgetauth"
 	"github.com/sk1fy/amocrm-pro/internal/widgetcors"
 	"github.com/sk1fy/amocrm-pro/internal/widgetlimit"
+	"github.com/sk1fy/amocrm-pro/internal/widgetusage"
 	"golang.org/x/time/rate"
 )
 
@@ -257,7 +258,8 @@ func run() error {
 		oauthStore.SetInstallPolicy(catalog.AllowsNewInstallation)
 		crm := amocrmclient.NewClient(externalHTTPClient, oauthflow.NewTokenProvider(pool, keyRing, oauthGateway))
 		registerWidgetActivation(router, lifecycleStore, crm, activation, widgetRoute, widgetCORSMiddleware)
-		registerWidgetAccountLicense(router, lifecycleStore.AccountLicenseScope, accountLicense.Report, widgetRoute, widgetCORSMiddleware)
+		registerWidgetUsage(router, widgetusage.NewStore(pool), lifecycleStore.AccessProofScope, activation, widgetRoute, widgetCORSMiddleware)
+		registerWidgetAccountLicense(router, lifecycleStore, accountLicense.Report, widgetRoute, widgetCORSMiddleware)
 	}
 	workRoute := func(consume bool, next http.Handler) http.Handler {
 		return widgetRoute(consume, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

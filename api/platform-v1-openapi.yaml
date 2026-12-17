@@ -74,6 +74,30 @@ paths:
               - {$ref: '#/components/schemas/CoreAuthorizationEvent'}
       description: Подтверждает запись в inbox. Идентичная повторная доставка получает тот же receipt. Другой payload для event_id или другой
         event_id для той же позиции в потоке получает 409.
+  /internal/platform/v1/core-diagnostics:
+    post:
+      operationId: recordCoreDiagnostic
+      security:
+      - coreService: []
+      responses:
+        '202':
+          description: Успех
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/LifecycleReceipt'}
+        '400': {$ref: '#/components/responses/Error400'}
+        '401': {$ref: '#/components/responses/Error401'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '404': {$ref: '#/components/responses/Error404'}
+        '409': {$ref: '#/components/responses/Error409'}
+        '429': {$ref: '#/components/responses/Error429'}
+        '503': {$ref: '#/components/responses/Error503'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CoreDiagnosticEvent'}
+      description: Технический сигнал или результат проверки отключения. Не меняет подтверждённый lifecycle и не создаёт продажи.
   /internal/platform/v1/installer-email:
     post:
       operationId: storeInstallerEmail
@@ -100,6 +124,72 @@ paths:
         '403': {$ref: '#/components/responses/Error403'}
         '404': {$ref: '#/components/responses/Error404'}
         '503': {$ref: '#/components/responses/Error503'}
+  /api/v1/widget/usage:
+    post:
+      operationId: reportFreeWidgetUsage
+      description: One applied FREE feature per installation generation and UTC date. Requires a fresh widget token and the episode from activation. Applied time must be within the last 24 hours.
+      security: [{coreWidgetSDK: []}, {coreWidgetBearer: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [episode, event_id, applied_at, feature]
+              properties:
+                episode: {type: string}
+                event_id: {type: string, format: uuid}
+                applied_at: {type: string, format: date-time}
+                feature: {type: string, enum: [compact_fields_applied, client_avatar_applied]}
+      responses:
+        '202':
+          description: Recorded or duplicate. Returns the canonical event identifier. Each accepted request ID remains bound to its original scope and application time.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/LifecycleReceipt'}
+        '400': {$ref: '#/components/responses/Error400'}
+        '401': {$ref: '#/components/responses/Error401'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '409': {$ref: '#/components/responses/Error409'}
+        '429': {$ref: '#/components/responses/Error429'}
+        '503': {$ref: '#/components/responses/Error503'}
+  /internal/platform/v1/widget-usage:
+    post:
+      operationId: recordFreeWidgetUsage
+      security: [{coreService: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [schema_version, event_id, amo_account_id, integration_id, installation_id, generation, authorization_sequence, product_code, feature, applied_at, observed_at, source]
+              properties:
+                schema_version: {type: integer, enum: [1]}
+                event_id: {type: string, format: uuid}
+                amo_account_id: {$ref: '#/components/schemas/AmoID'}
+                integration_id: {type: string, format: uuid}
+                installation_id: {type: string, format: uuid}
+                generation: {type: integer, minimum: 1}
+                authorization_sequence: {type: integer, minimum: 1}
+                product_code: {type: string, enum: [rkrs_compact_fields, rkrs_client_avatar]}
+                feature: {type: string, enum: [compact_fields_applied, client_avatar_applied]}
+                applied_at: {type: string, format: date-time}
+                observed_at: {type: string, format: date-time}
+                source: {type: string, enum: [widget]}
+      responses:
+        '202':
+          description: Stored or replayed.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/LifecycleReceipt'}
+        '400': {$ref: '#/components/responses/Error400'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '404': {$ref: '#/components/responses/Error404'}
+        '409': {$ref: '#/components/responses/Error409'}
+        '503': {$ref: '#/components/responses/Error503'}
   /api/v1/widget/activation:
     get:
       operationId: getWidgetActivation
@@ -113,6 +203,7 @@ paths:
         '401': {$ref: '#/components/responses/Error401'}
         '403': {$ref: '#/components/responses/Error403'}
         '404': {$ref: '#/components/responses/Error404'}
+        '409': {description: Authorization changed during the read.}
         '429': {$ref: '#/components/responses/Error429'}
         '503': {$ref: '#/components/responses/Error503'}
     post:
@@ -127,7 +218,7 @@ paths:
               additionalProperties: false
               required: [phone, consent_version]
               properties:
-                episode: {type: string, description: Echo the pending activation scope returned by GET. Optional for legacy widgets.}
+                episode: {type: string, description: Echo the pending activation scope returned by GET. For the three Rakurs widgets after reauthorization or reinstall a legacy client omitting the episode needs an unactivated GET by this user in the same scope within ten minutes.}
                 phone: {type: string, maxLength: 48}
                 name:
                   type: string
@@ -192,9 +283,10 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/WidgetActivationStatus'}
         '400': {description: Invalid scope or contact.}
-        '403': {description: Core TLS identity required.}
+        '403': {description: Core TLS identity required or widget access denied.}
         '404': {description: Current authorized installation episode unavailable.}
         '422': {description: Invalid or unavailable partner promo code.}
+        '409': {description: Contact differs from the confirmed one.}
         '503': {description: Activation store unavailable.}
   /api/v1/widget/account-license:
     post:
@@ -207,7 +299,7 @@ paths:
         content:
           application/json:
             schema: {$ref: '#/components/schemas/WidgetAccountLicenseHints'}
-            example: {tariff_id: 22000000}
+            example: {tariff_id: 111, tariffName: "План 1", paid_till: 1795776000}
       responses:
         '204': {description: Platform received the tariff hints.}
         '400': {$ref: '#/components/responses/Error400'}
@@ -312,6 +404,7 @@ paths:
         '429': {$ref: '#/components/responses/Error429'}
         '503': {$ref: '#/components/responses/Error503'}
       parameters:
+      - {name: include_free_access, in: query, schema: {type: boolean}}
       - {name: amo_account_id, in: path, required: true, schema: {$ref: '#/components/schemas/AmoID'}}
       - {name: product_code, in: path, required: true, schema: {$ref: '#/components/schemas/ProductCode'}}
       description: 'Проверяет proof, его область и актуальное поколение. Доступ вычисляется по локальному сроку. Ответ содержит Cache-Control:
@@ -377,6 +470,7 @@ paths:
         '429': {$ref: '#/components/responses/Error429'}
         '503': {$ref: '#/components/responses/Error503'}
       parameters:
+      - {$ref: '#/components/parameters/WidgetLifecycle'}
       - {$ref: '#/components/parameters/Actor'}
       - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 100, default: 25}}
       - name: page
@@ -385,9 +479,10 @@ paths:
         schema: {type: integer, minimum: 1, maximum: 10000}
       - {name: cursor, in: query, required: false, schema: {type: string}}
       - {name: q, in: query, required: false, schema: {type: string, maxLength: 200}}
-      - {name: review, in: query, required: false, schema: {type: string, enum: [reviewed, unreviewed]}}
+      - {name: review, in: query, required: false, schema: {type: string, enum: [all, reviewed, unreviewed]}}
       - {name: kind, in: query, required: false, schema: {type: string, enum: [install, reinstall]}}
-      - {name: state, in: query, required: false, schema: {type: string, enum: [current, removed]}}
+      - {name: state, in: query, required: false, schema: {type: string, enum: [all, current, installed, removed, reinstalled, reauth_required]}}
+      - {name: authorization, in: query, required: false, schema: {type: string, enum: [authorized, reauth_required, disabled, unknown]}}
       - {name: last_lifecycle_event, in: query, required: false, schema: {$ref: '#/components/schemas/LifecycleKind'}}
       - {name: product_id, in: query, required: false, schema: {type: string, format: uuid}}
       - {name: line, in: query, required: false, schema: {type: string, enum: [FREE, TOP, PRO]}}
@@ -395,7 +490,7 @@ paths:
       - {name: access_state, in: query, required: false, schema: {type: string, enum: [active, inactive]}}
       - {name: from, in: query, required: false, schema: {type: string, format: date}}
       - {name: to, in: query, required: false, schema: {type: string, format: date}}
-      - {name: sort, in: query, required: false, schema: {type: string, enum: [installed_at, -installed_at]}}
+      - {name: sort, in: query, required: false, schema: {type: string, enum: [installed_at, -installed_at, last_connected_at, -last_connected_at]}}
       x-platform-grant: clients.read
   /internal/platform/v1/managers/installations/{id}/crm-deal/retry:
     post:
@@ -459,6 +554,7 @@ paths:
         '429': {$ref: '#/components/responses/Error429'}
         '503': {$ref: '#/components/responses/Error503'}
       parameters:
+      - {$ref: '#/components/parameters/WidgetLifecycle'}
       - {$ref: '#/components/parameters/Actor'}
       - {$ref: '#/components/parameters/IdempotencyKey'}
       - {$ref: '#/components/parameters/IfMatch'}
@@ -633,6 +729,7 @@ paths:
         '429': {$ref: '#/components/responses/Error429'}
         '503': {$ref: '#/components/responses/Error503'}
       parameters:
+      - {$ref: '#/components/parameters/WidgetLifecycle'}
       - {$ref: '#/components/parameters/Actor'}
       - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
       x-platform-grant: clients.read
@@ -659,6 +756,7 @@ paths:
         '429': {$ref: '#/components/responses/Error429'}
         '503': {$ref: '#/components/responses/Error503'}
       parameters:
+      - {$ref: '#/components/parameters/WidgetLifecycle'}
       - {$ref: '#/components/parameters/Actor'}
       - {$ref: '#/components/parameters/IdempotencyKey'}
       - {$ref: '#/components/parameters/IfMatch'}
@@ -683,6 +781,14 @@ paths:
                   properties:
                     product_id: {type: string, format: uuid}
                     left: {type: boolean}
+                offer_confirmation:
+                  type: object
+                  additionalProperties: false
+                  required: [offer_id, product_id, decision]
+                  properties:
+                    offer_id: {type: string, format: uuid}
+                    product_id: {type: string, format: uuid}
+                    decision: {type: string, enum: [confirmed, declined]}
                 partner_name: {type: [string, 'null'], maxLength: 200}
                 reason: {type: string, minLength: 1, maxLength: 1000}
               required:
@@ -711,6 +817,7 @@ paths:
         '429': {$ref: '#/components/responses/Error429'}
         '503': {$ref: '#/components/responses/Error503'}
       parameters:
+      - {$ref: '#/components/parameters/WidgetLifecycle'}
       - {$ref: '#/components/parameters/Actor'}
       - {$ref: '#/components/parameters/IdempotencyKey'}
       - {$ref: '#/components/parameters/IfMatch'}
@@ -967,6 +1074,7 @@ paths:
         '429': {$ref: '#/components/responses/Error429'}
         '503': {$ref: '#/components/responses/Error503'}
       parameters:
+      - {$ref: '#/components/parameters/WidgetLifecycle'}
       - {$ref: '#/components/parameters/Actor'}
       - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
       - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 100, default: 25}}
@@ -1558,6 +1666,7 @@ paths:
         '429': {$ref: '#/components/responses/Error429'}
         '503': {$ref: '#/components/responses/Error503'}
       parameters:
+      - {$ref: '#/components/parameters/WidgetLifecycle'}
       - {$ref: '#/components/parameters/Actor'}
       - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 100, default: 25}}
       - name: page
@@ -1566,7 +1675,9 @@ paths:
         schema: {type: integer, minimum: 1, maximum: 40000}
       - {name: cursor, in: query, required: false, schema: {type: string}}
       - {name: kind, in: query, required: false, schema: {type: array, items: {type: string, enum: [installed, reinstalled, reauthorized, uninstalled,
-              activated, installation_reviewed, installation_unreviewed, account_profile_updated, portrait_updated, access_renewed, subscription_granted, subscription_renewed, subscription_seats, subscription_revoked]}}}
+              activated, installation_reviewed, installation_unreviewed, disconnect_received, disconnect_review, disconnect_access_retained,
+              disconnect_oauth_revoked, disconnect_superseded, account_profile_updated, portrait_updated, access_renewed, subscription_granted,
+              subscription_renewed, subscription_seats, subscription_revoked]}}}
       - {name: product_id, in: query, required: false, schema: {type: string, format: uuid}}
       - {name: from, in: query, required: false, schema: {type: string, format: date}}
       - {name: to, in: query, required: false, schema: {type: string, format: date}}
@@ -1590,6 +1701,7 @@ paths:
         '429': {$ref: '#/components/responses/Error429'}
         '503': {$ref: '#/components/responses/Error503'}
       parameters:
+      - {$ref: '#/components/parameters/WidgetLifecycle'}
       - {$ref: '#/components/parameters/Actor'}
       - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
       - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 100, default: 25}}
@@ -1599,7 +1711,9 @@ paths:
         schema: {type: integer, minimum: 1, maximum: 40000}
       - {name: cursor, in: query, required: false, schema: {type: string}}
       - {name: kind, in: query, required: false, schema: {type: array, items: {type: string, enum: [installed, reinstalled, reauthorized, uninstalled,
-              activated, installation_reviewed, installation_unreviewed, account_profile_updated, portrait_updated, access_renewed, subscription_granted, subscription_renewed, subscription_seats, subscription_revoked]}}}
+              activated, installation_reviewed, installation_unreviewed, disconnect_received, disconnect_review, disconnect_access_retained,
+              disconnect_oauth_revoked, disconnect_superseded, account_profile_updated, portrait_updated, access_renewed, subscription_granted,
+              subscription_renewed, subscription_seats, subscription_revoked]}}}
       - {name: product_id, in: query, required: false, schema: {type: string, format: uuid}}
       - {name: from, in: query, required: false, schema: {type: string, format: date}}
       - {name: to, in: query, required: false, schema: {type: string, format: date}}
@@ -2015,6 +2129,12 @@ components:
     widgetProof: {type: http, scheme: bearer, bearerFormat: JWT}
     activationProof: {type: http, scheme: bearer, bearerFormat: JWT}
   parameters:
+    WidgetLifecycle:
+      name: X-Platform-Widget-Lifecycle
+      in: header
+      required: false
+      description: Версия BFF с поддержкой расширенных данных установки, карточки и автора продления.
+      schema: {type: string, pattern: '^1$'}
     Actor: {name: X-Platform-Actor, in: header, required: true, schema: {type: string, pattern: '^[A-Za-z0-9_-]+$', maxLength: 4096}}
     IdempotencyKey: {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
     IfMatch: {name: If-Match, in: header, required: true, schema: {type: string, pattern: '^"[1-9][0-9]*"$'}}
@@ -2246,8 +2366,19 @@ components:
       type: object
       additionalProperties: false
       minProperties: 1
+      description: Each field is optional. Omit unknown values. Null, empty strings and zero dates are rejected.
       properties:
         tariff_id: {type: integer, minimum: 1, maximum: 9007199254740991}
+        tariffName:
+          type: string
+          minLength: 1
+          maxLength: 512
+          description: Trimmed amoCRM tariff name in up to 512 UTF-8 bytes, without control characters.
+        paid_till:
+          type: integer
+          minimum: 1
+          maximum: 253402300799
+          description: Observed end of the amoCRM paid term in Unix seconds. Never used to authorize a product.
         pay_type:
           type: string
           minLength: 1
@@ -2337,6 +2468,31 @@ components:
             properties:
               id: {type: string, format: uuid}
               generation: {type: integer, minimum: 1, maximum: 9007199254740991}
+    CoreDiagnosticEvent:
+      type: object
+      additionalProperties: false
+      properties:
+        schema_version: {type: integer, enum: [1]}
+        event_id: {type: string, format: uuid}
+        amo_account_id: {$ref: '#/components/schemas/AmoID'}
+        integration_id: {type: string, format: uuid}
+        installation_id: {type: string, format: uuid}
+        generation: {type: integer, minimum: 1, maximum: 9007199254740991}
+        authorization_sequence: {type: integer, minimum: 1, maximum: 9007199254740991}
+        kind: {type: string, enum: [disconnect_received, disconnect_review, disconnect_access_retained, disconnect_oauth_revoked, disconnect_superseded]}
+        occurred_at: {type: string, format: date-time}
+        received_at: {type: string, format: date-time}
+        check_id: {type: string, format: uuid}
+        hook_reason: {type: string, enum: [integration_uninstalled, last_admin_user_access_revoked, unknown, missing]}
+        reason: {type: string, maxLength: 200}
+        evidence:
+          type: object
+          additionalProperties: false
+          properties:
+            source: {type: string, enum: [core_disconnect]}
+            ref: {type: string, format: uuid}
+          required: [source, ref]
+      required: [schema_version, event_id, amo_account_id, integration_id, installation_id, generation, kind, occurred_at, evidence]
     CoreLifecycleEvent:
       type: object
       additionalProperties: false
@@ -2360,6 +2516,26 @@ components:
           required:
           - source
           - ref
+        account_domain:
+          type: string
+          maxLength: 253
+          description: Verified canonical hostname for installed, reinstalled and reauthorized events. Older messages may omit it.
+        oauth_source:
+          type: string
+          enum: [state, from_widget, private_install]
+          description: Verified OAuth callback shape. Optional for old messages and non-OAuth events.
+        received_at:
+          type: string
+          format: date-time
+          description: Signed disconnect hook receipt time. Optional for old messages.
+        check_id:
+          type: string
+          format: uuid
+          description: Verification attempt identity for a disconnect hook.
+        hook_reason:
+          type: string
+          enum: [integration_uninstalled, last_admin_user_access_revoked, unknown, missing]
+          description: Normalized unsigned hook reason; never proves removal alone.
       required:
       - schema_version
       - event_id
@@ -2482,6 +2658,7 @@ components:
         account_id: {type: string, format: uuid}
         product_id: {type: string, format: uuid}
         active: {type: boolean}
+        effective_free_access: {type: boolean, description: Opt-in decision for the two FREE widgets independent of commercial terms.}
         valid_until: {type: [string, 'null'], format: date-time}
         source: {type: string, enum: [own_trial, free, own_paid, manual, subscription, none]}
         reason_codes: {type: array, items: {type: string}}
@@ -2598,6 +2775,18 @@ components:
         phone: {type: string, pattern: '^\+[1-9][0-9]{7,14}$'}
         email: {type: string, maxLength: 320}
         role: {type: string, maxLength: 256}
+    InstallationDisconnect:
+      type: object
+      additionalProperties: false
+      properties:
+        status: {type: string, enum: [not_reported, received, review, access_retained, oauth_revoked, superseded, confirmed, unknown]}
+        reason: {type: string, maxLength: 200}
+        hook_reason: {type: string, enum: [integration_uninstalled, last_admin_user_access_revoked, unknown, missing]}
+        next_step: {type: string, maxLength: 1000}
+        received_at: {type: string, format: date-time}
+        checked_at: {type: string, format: date-time}
+        check_id: {type: string, format: uuid}
+      required: [status]
     InstallationDeal:
       type: object
       additionalProperties: false
@@ -2621,7 +2810,7 @@ components:
       required: [activated]
       properties:
         activated: {type: boolean}
-        episode: {type: string, description: Opaque scope for a pending widget activation.}
+        episode: {type: string, description: Opaque current installation scope returned by widget activation GET and POST.}
         profile:
           type: object
           additionalProperties: false
@@ -2653,6 +2842,13 @@ components:
         installed_by: {type: string, pattern: "^[1-9][0-9]*$"}
         installer_email: {type: string, maxLength: 320}
         installed_at: {type: string, format: date-time}
+        first_installed_at: {type: string, format: date-time}
+        last_connected_at: {type: string, format: date-time}
+        disconnect_received_at: {type: [string, 'null'], format: date-time}
+        reinstall_count: {type: integer, minimum: 0, maximum: 9007199254740991}
+        widget_version_observed_at: {type: string, format: date-time}
+        observed_at: {type: string, format: date-time}
+        disconnect: {$ref: '#/components/schemas/InstallationDisconnect'}
         removed_at: {type: [string, 'null'], format: date-time}
         last_lifecycle_event: {type: string, enum: [installed, reinstalled, reauthorized, uninstalled, unknown]}
         lifecycle: {type: string, enum: [current, removed]}
@@ -2904,6 +3100,7 @@ components:
       properties:
         id: {type: string, format: uuid}
         kind: {type: string, enum: [installed, reinstalled, reauthorized, uninstalled, activated, installation_reviewed, installation_unreviewed,
+            disconnect_received, disconnect_review, disconnect_access_retained, disconnect_oauth_revoked, disconnect_superseded,
             account_profile_updated, portrait_updated, access_renewed, subscription_granted, subscription_renewed, subscription_seats, subscription_revoked]}
         occurred_at: {type: string, format: date-time}
         recorded_at: {type: string, format: date-time}
@@ -2911,6 +3108,10 @@ components:
         product_id: {type: string, format: uuid}
         account_subdomain: {type: string, pattern: '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$', description: 'Current observed account subdomain, available with clients.read.'}
         product_display_name: {type: string, minLength: 1, maxLength: 512, description: 'Current catalog product name, available with clients.read.'}
+        actor_id:
+          type: string
+          format: uuid
+          description: Внутренний идентификатор исполнителя access_renewed только для нового BFF с clients.read.
         actor_display: {type: string}
         summary: {type: string}
         related_refs: {type: array, items: {type: object, additionalProperties: false, properties: {kind: {type: string, enum: [account, product,
@@ -3064,10 +3265,128 @@ components:
           type: string
           format: date-time
           description: Дата amoCRM для действующего или завершившегося пробного периода.
+    FreeWidgetProfile:
+      type: object
+      additionalProperties: false
+      required: [state, source, observed_at, threshold_active_days, observation_days, contact, widgets, offers]
+      properties:
+        state: {type: string, enum: [available, unavailable]}
+        source: {type: string}
+        observed_at: {type: string, format: date-time}
+        error_code: {type: string}
+        domain: {type: string}
+        company: {type: string}
+        active_users: {type: integer, minimum: 0}
+        tariff: {type: string}
+        license_until: {type: string, format: date-time}
+        threshold_active_days: {type: integer, minimum: 1}
+        observation_days: {type: integer, minimum: 1}
+        contact:
+          type: object
+          additionalProperties: false
+          required: [present, contact_allowed, purpose, restriction, installer_separated]
+          properties:
+            present: {type: boolean}
+            contact_allowed: {type: boolean}
+            purpose: {type: string}
+            restriction: {type: string, enum: [none, no_consent, work_blocked, contact_opt_out]}
+            consent_version: {type: string}
+            retention_days: {type: integer, minimum: 0}
+            retention_until: {type: string, format: date-time}
+            installer_separated: {type: boolean}
+        installer:
+          type: object
+          additionalProperties: false
+          properties:
+            employee_id: {type: string, pattern: "^[1-9][0-9]*$"}
+            email: {type: string, maxLength: 320}
+        widgets:
+          type: array
+          items: {$ref: '#/components/schemas/FreeWidgetSummary'}
+        offers:
+          type: array
+          items: {$ref: '#/components/schemas/FreeWidgetOffer'}
+        offer_exclusion: {type: string}
+        offer_source: {type: string}
+        catalog_observed_at: {type: string, format: date-time}
+    FreeWidgetSummary:
+      type: object
+      additionalProperties: false
+      required: [product_id, product_code, product_name, line, status, source, usage_dates, active_days, threshold_active_days, observation_days, observation_complete, reinstall_count, usage_state, cycles]
+      properties:
+        product_id: {type: string, format: uuid}
+        product_code: {$ref: '#/components/schemas/ProductCode'}
+        product_name: {type: string}
+        line: {type: string, enum: [FREE, TOP, PRO]}
+        status: {type: string}
+        source: {type: string}
+        installed_at: {type: string, format: date-time}
+        connected_at: {type: string, format: date-time}
+        last_used_at: {type: string, format: date-time}
+        usage_dates: {type: array, items: {type: string, format: date-time}}
+        active_days: {type: integer, minimum: 0}
+        threshold_active_days: {type: integer, minimum: 1}
+        observation_days: {type: integer, minimum: 1}
+        observation_started_at: {type: string, format: date-time}
+        observation_complete: {type: boolean}
+        reinstall_count: {type: integer, minimum: 0}
+        effective_free_access: {type: boolean}
+        usage_state: {type: string, enum: [confirmed, insufficient_data, no_usage, unconfirmed]}
+        cycles:
+          type: array
+          items: {$ref: '#/components/schemas/FreeWidgetCycle'}
+    FreeWidgetCycle:
+      type: object
+      additionalProperties: false
+      required: [id, installation_id, generation, kind, confirmed, started_at, active_days, reinstalled, usage_dates, source]
+      properties:
+        id: {type: string, format: uuid}
+        installation_id: {type: string, format: uuid}
+        generation: {type: integer, minimum: 1}
+        kind: {type: string, enum: [test, removed, reconnected, reinstalled, continued, unconfirmed]}
+        confirmed: {type: boolean}
+        started_at: {type: string, format: date-time}
+        ended_at: {type: string, format: date-time}
+        returned_at: {type: string, format: date-time}
+        active_days: {type: integer, minimum: 0}
+        reinstalled: {type: boolean}
+        usage_dates: {type: array, items: {type: string, format: date-time}}
+        source: {type: string}
+    FreeWidgetOffer:
+      type: object
+      additionalProperties: false
+      required: [id, product_id, product_code, product_name, offer_kind, line, basis, source, observed_at, freshness, priority, activity, state]
+      properties:
+        id: {type: string, format: uuid}
+        product_id: {type: string, format: uuid}
+        product_code: {$ref: '#/components/schemas/ProductCode'}
+        product_name: {type: string}
+        offer_kind: {type: string, enum: [widget, TOP, PRO]}
+        line: {type: string, enum: [FREE, TOP, PRO]}
+        basis: {type: string}
+        source: {type: string}
+        observed_at: {type: string, format: date-time}
+        fresh_until: {type: string, format: date-time}
+        freshness: {type: string, enum: [fresh, stale]}
+        priority: {type: integer, minimum: 1}
+        activity: {type: string, enum: [returned_active_usage, active_usage]}
+        state: {type: string, enum: [available, confirmed, declined]}
+        decided_at: {type: string, format: date-time}
     AccountDetail:
       type: object
       additionalProperties: false
       properties:
+        widget_license:
+          type: object
+          description: Наблюдения браузера о тарифе amoCRM. Поля обновляются независимо и не подтверждают оплату.
+          additionalProperties: false
+          required: [source]
+          properties:
+            source: {type: string, enum: [widget]}
+            tariff_name: {type: string, minLength: 1, maxLength: 512}
+            tariff_name_observed_at: {type: string, format: date-time}
+            paid_till: {type: string, format: date-time}
+            paid_till_observed_at: {type: string, format: date-time}
         license_history_count: {type: integer, minimum: 0}
         license_renewal_channel: {type: string, enum: [direct, partner, unknown]}
         market_reauthorization:
@@ -3122,6 +3441,7 @@ components:
         amostart: {$ref: '#/components/schemas/ObservationDate'}
         amo_license_status: {$ref: '#/components/schemas/AmoLicenseStatus'}
         license_ends_on: {type: string, format: date, description: Дата срока лицензии или пробного периода по Москве.}
+        free_widget_profile: {$ref: '#/components/schemas/FreeWidgetProfile'}
         capabilities: {type: array, items: {$ref: '#/components/schemas/Capability'}}
       required:
       - account_id

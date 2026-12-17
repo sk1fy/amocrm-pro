@@ -45,6 +45,11 @@ func (s *LifecycleStore) RecordAccountLicense(ctx context.Context, input wire.Ac
 	if _, err := lockAccountClassification(ctx, tx, account); err != nil {
 		return err
 	}
+	if input.Hints.TariffName != nil || input.Hints.PaidTill != nil {
+		if err := storeWidgetLicenseDetails(ctx, tx, account, input); err != nil {
+			return err
+		}
+	}
 	trackLicenseDate := input.Hints.PayType != nil || input.Hints.TrialEnd != nil
 	var previous accountLicenseTerms
 	if trackLicenseDate {
@@ -126,6 +131,27 @@ func (s *LifecycleStore) RecordAccountLicense(ctx context.Context, input wire.Ac
 		}
 	}
 	return tx.Commit(ctx)
+}
+
+// The browser supplies observations, never payment evidence. Each field has
+// its own source installation and receipt time, including unchanged values.
+func storeWidgetLicenseDetails(ctx context.Context, tx pgx.Tx, account uuid.UUID, input wire.AccountLicenseRequest) error {
+	_, err := tx.Exec(ctx, `
+		INSERT INTO platform_manager.account_tariff_fields AS latest
+			(account_id,field,text_value,numeric_value,installation_id,generation,authorization_sequence,observed_at,value_changed_at)
+		SELECT $1,h.field,h.name,h.until_at,$2,$3,$4,$5,$5
+		FROM (VALUES ('tariff_name',$6::text,NULL::bigint), ('paid_till',NULL::text,$7::bigint)) h(field,name,until_at)
+		WHERE h.name IS NOT NULL OR h.until_at IS NOT NULL
+		ON CONFLICT(account_id,field) DO UPDATE SET
+			text_value=EXCLUDED.text_value,numeric_value=EXCLUDED.numeric_value,
+			installation_id=EXCLUDED.installation_id,generation=EXCLUDED.generation,
+			authorization_sequence=EXCLUDED.authorization_sequence,observed_at=EXCLUDED.observed_at,
+			value_changed_at=CASE WHEN (latest.text_value,latest.numeric_value)
+				IS DISTINCT FROM (EXCLUDED.text_value,EXCLUDED.numeric_value)
+				THEN EXCLUDED.observed_at ELSE latest.value_changed_at END
+		WHERE latest.observed_at<EXCLUDED.observed_at`, account, input.Scope.Installation, input.Scope.Generation,
+		input.Scope.AuthorizationSequence, input.ReceivedAt, input.Hints.TariffName, input.Hints.PaidTill)
+	return err
 }
 
 func storeAccountPayType(ctx context.Context, tx pgx.Tx, account uuid.UUID, input wire.AccountLicenseRequest) error {

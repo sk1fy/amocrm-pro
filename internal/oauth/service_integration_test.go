@@ -120,7 +120,7 @@ func TestScopedReauthorizationRejectsWrongAccountAndStaleLinks(t *testing.T) {
 	}
 	returnedID = accountID
 	disableDuringLookup = true
-	if _, err := service.Callback(ctx, start(), "fixture-code", domain); !errors.Is(err, ErrInvalidState) {
+	if _, err := service.Callback(ctx, start(), "fixture-disabled-code", domain); !errors.Is(err, ErrInvalidState) {
 		t.Fatalf("installation disabled during exchange was changed: %v", err)
 	}
 	if err := pool.QueryRow(ctx, `SELECT token_version FROM oauth_credentials WHERE installation_id=$1`, first.ID).Scan(&version); err != nil || version != 1 {
@@ -131,7 +131,7 @@ func TestScopedReauthorizationRejectsWrongAccountAndStaleLinks(t *testing.T) {
 	}
 	setStatus("reauth_required")
 	disableDuringLookup = false
-	result, err := service.Callback(ctx, start(), "fixture-code", domain)
+	result, err := service.Callback(ctx, start(), "fixture-new-code", domain)
 	if err != nil || result.ID != first.ID || result.AccountID != accountID || result.Status != "active" ||
 		result.browserReturnURL != "https://"+domain+"/amo-market/#"+integration.Code {
 		t.Fatalf("reauthorization = %+v, %v", result, err)
@@ -174,7 +174,7 @@ func TestScopedReauthorizationRejectsWrongAccountAndStaleLinks(t *testing.T) {
 		t.Fatalf("changed legacy installation was overwritten: %v", err)
 	}
 	reviseDuringLookup = uuid.Nil
-	if result, err := service.Callback(ctx, startLegacy(), "fixture-legacy-code", legacyDomain); err != nil || result.ID != legacy.ID {
+	if result, err := service.Callback(ctx, startLegacy(), "fixture-new-legacy-code", legacyDomain); err != nil || result.ID != legacy.ID {
 		t.Fatalf("legacy reauthorization = %+v, %v", result, err)
 	}
 
@@ -401,7 +401,7 @@ func TestServiceCallbackAtomicallyPersistsAuthorization(t *testing.T) {
 		)
 	}
 
-	var reconcileJobs, auditRecords, stateConsumptions int
+	var reconcileJobs, auditRecords, stateConsumptions, codeClaims int
 	if err := pool.QueryRow(context.Background(), `
 		SELECT
 			(SELECT count(*) FROM jobs
@@ -411,17 +411,19 @@ func TestServiceCallbackAtomicallyPersistsAuthorization(t *testing.T) {
 			 WHERE installation_id=$1 AND actor_type='oauth'
 			   AND action='installation.authorized' AND object_id=$1::text),
 			(SELECT count(*) FROM oauth_states
-			 WHERE integration_id=$2 AND consumed_at IS NOT NULL)`,
+			 WHERE integration_id=$2 AND consumed_at IS NOT NULL AND metadata->>'kind' IS DISTINCT FROM 'widget_install'),
+			(SELECT count(*) FROM oauth_states
+			 WHERE integration_id=$2 AND consumed_at IS NOT NULL AND metadata->>'kind'='widget_install')`,
 		result.ID, integration.ID,
-	).Scan(&reconcileJobs, &auditRecords, &stateConsumptions); err != nil {
+	).Scan(&reconcileJobs, &auditRecords, &stateConsumptions, &codeClaims); err != nil {
 		t.Fatal(err)
 	}
-	if reconcileJobs != 1 || auditRecords != 1 || stateConsumptions != 1 {
+	if reconcileJobs != 1 || auditRecords != 1 || stateConsumptions != 1 || codeClaims != 1 {
 		t.Fatalf(
-			"authorization side effects: reconcile_jobs=%d audit=%d consumed_states=%d",
+			"authorization side effects: reconcile_jobs=%d audit=%d consumed_states=%d code_claims=%d",
 			reconcileJobs,
 			auditRecords,
-			stateConsumptions,
+			stateConsumptions, codeClaims,
 		)
 	}
 }

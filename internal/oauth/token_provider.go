@@ -206,6 +206,13 @@ func (p *TokenProvider) captureRefresh(
 		}
 		return nil, access, false, nil
 	}
+	if locked.RefreshUncertain {
+		return nil, amocrm.AccessToken{}, false, &OAuthFailure{Operation: "refresh", Category: locked.LastFailureCategory, TokenVersion: observedVersion, cause: ErrRefreshOutcomeUnknown}
+	}
+	if locked.RefreshRetryAfter != nil && locked.RefreshRetryAfter.After(time.Now()) {
+		retry := time.Until(*locked.RefreshRetryAfter)
+		return nil, amocrm.AccessToken{}, false, &OAuthFailure{Operation: "refresh", Category: amocrm.OAuthCategoryRateLimited, StatusCode: 429, TokenVersion: observedVersion, RetryAfter: retry, cause: amocrm.ErrOverloaded}
+	}
 	if locked.LeaseHeld {
 		if err := tx.Commit(ctx); err != nil {
 			return nil, amocrm.AccessToken{}, false, fmt.Errorf("commit contended token refresh: %w", err)
@@ -215,7 +222,7 @@ func (p *TokenProvider) captureRefresh(
 
 	if locked.LeaseToken != nil {
 		// An expired claim is an unknown remote outcome, not a reusable token.
-		return nil, amocrm.AccessToken{}, false, ErrRefreshOutcomeUnknown
+		return nil, amocrm.AccessToken{}, false, &OAuthFailure{Operation: "refresh", Category: amocrm.OAuthCategoryAmbiguousResponse, TokenVersion: observedVersion, cause: ErrRefreshOutcomeUnknown}
 	}
 
 	leaseToken := uuid.New()
@@ -288,19 +295,11 @@ func (p *TokenProvider) rotateClaimed(ctx context.Context, claim refreshClaim) (
 		string(refreshToken),
 	)
 	if err != nil {
-		var apiError *amocrm.APIError
-		if errors.As(err, &apiError) && (apiError.Kind == amocrm.ErrorUnauthorized || apiError.Kind == amocrm.ErrorValidation) {
-			if markErr := p.rejectClaim(installationID, claim.leaseToken, observedVersion); markErr != nil {
-				return amocrm.AccessToken{}, errors.Join(err, markErr)
-			}
-		} else if errors.As(err, &apiError) && apiError.Kind == amocrm.ErrorRateLimited {
-			if releaseErr := p.releaseLease(installationID, claim.leaseToken, observedVersion); releaseErr != nil {
-				return amocrm.AccessToken{}, errors.Join(err, releaseErr)
-			}
+		failure := newOAuthFailure("refresh", observedVersion, err)
+		if markErr := p.recordRefreshFailure(installationID, claim.leaseToken, observedVersion, failure); markErr != nil {
+			return amocrm.AccessToken{}, errors.Join(failure, markErr)
 		}
-		// Network errors, cancellation and 5xx cannot prove the one-time token
-		// was not consumed. Keep the durable claim; never repeat that refresh.
-		return amocrm.AccessToken{}, fmt.Errorf("refresh amoCRM token: %w", err)
+		return amocrm.AccessToken{}, failure
 	}
 
 	p.rememberPending(installationID, observedVersion, claim.leaseToken, refreshed)
@@ -379,7 +378,10 @@ func (p *TokenProvider) finalizeRotated(
 		SET access_token_ciphertext = $2, refresh_token_ciphertext = $3,
 			expires_at = $4, token_version = token_version + 1,
 			key_version = $5, refreshed_at = now(), updated_at = now(),
-			lease_token = NULL, lease_until = NULL
+			lease_token = NULL, lease_until = NULL,
+			refresh_retry_after = NULL, refresh_uncertain = false,
+			last_failure_operation = NULL, last_failure_category = NULL,
+			last_failure_status = NULL, last_failure_token_version = NULL, last_failure_at = NULL
 		WHERE installation_id = $1 AND token_version = $6 AND lease_token = $7`,
 		installationID, accessCiphertext, refreshCiphertext, expiresAt, keyVersion, observedVersion, rotation.leaseToken,
 	); err != nil {
@@ -483,9 +485,11 @@ func (p *TokenProvider) MarkReauthRequired(
 	return nil
 }
 
-// Complete a definitive invalid_grant/401 under the same lock order as
-// reauthorization. Clearing the lease and marking auth failure must be atomic.
-func (p *TokenProvider) rejectClaim(id, lease uuid.UUID, version int64) error {
+// recordRefreshFailure persists a bounded diagnostic and fences refresh retries
+// under the same lock order as reauthorization. A definitive rejection and an
+// ambiguous outcome both stop automatic token exchange; only explicit 429
+// releases the lease with a durable Retry-After cooldown.
+func (p *TokenProvider) recordRefreshFailure(id, lease uuid.UUID, version int64, failure *OAuthFailure) error {
 	ctx, cancel := context.WithTimeout(context.Background(), tokenFinalizeTimeout)
 	defer cancel()
 	tx, err := p.pool.Begin(ctx)
@@ -497,16 +501,85 @@ func (p *TokenProvider) rejectClaim(id, lease uuid.UUID, version int64) error {
 	if err != nil {
 		return err
 	}
-	tag, err := tx.Exec(ctx, `UPDATE oauth_credentials SET lease_token=NULL,lease_until=NULL,updated_at=now() WHERE installation_id=$1 AND token_version=$2 AND lease_token=$3`, id, version, lease)
+	definitive := failure.DefinitiveGrantRejection() || failure.DefinitiveClientRejection()
+	// A non-NULL expired lease is also understood by the previous reader as
+	// an unknown exchange outcome. Do not free a spent grant on rollback.
+	rateLimited := failure.Category == amocrm.OAuthCategoryRateLimited
+	// Except for rate limiting, a failed exchange may have spent the grant.
+	ambiguous := !definitive && !rateLimited
+	var retryAfter *time.Time
+	if rateLimited {
+		delay := failure.RetryAfter
+		if delay <= 0 {
+			delay = 5 * time.Second
+		}
+		until := time.Now().UTC().Add(delay)
+		retryAfter = &until
+	}
+	status := failure.StatusCode
+	var statusValue *int
+	if status > 0 {
+		statusValue = &status
+	}
+	var retryArg, statusArg any
+	if retryAfter != nil {
+		retryArg = *retryAfter
+	}
+	if statusValue != nil {
+		statusArg = *statusValue
+	}
+	tag, err := tx.Exec(ctx, `
+		UPDATE oauth_credentials SET
+			lease_token = CASE WHEN $4 THEN lease_token ELSE NULL END,
+			lease_until = CASE WHEN $4 THEN now() ELSE NULL END,
+			refresh_uncertain = $4,
+			refresh_retry_after = $5,
+			last_failure_operation = $6, last_failure_category = $7,
+			last_failure_status = $8, last_failure_token_version = $9,
+			last_failure_at = now(), updated_at = now()
+		WHERE installation_id=$1 AND token_version=$2 AND lease_token=$3`,
+		id, version, lease, ambiguous || definitive, retryArg,
+		failure.Operation, failure.Category, statusArg, version)
 	if err != nil {
 		return err
 	}
-	if tag.RowsAffected() == 1 && !p.disconnectProbe && installation.Status != "disabled" && installation.Status != "uninstalled" {
-		if _, err := tx.Exec(ctx, `UPDATE installations SET status='reauth_required',updated_at=now() WHERE id=$1`, id); err != nil {
+	if tag.RowsAffected() == 1 {
+		reason := "refresh_uncertain"
+		switch {
+		case failure.DefinitiveGrantRejection():
+			reason = "refresh_definitively_rejected"
+		case failure.DefinitiveClientRejection():
+			reason = "refresh_invalid_client"
+		case ambiguous && failure.Category == amocrm.OAuthCategoryAmbiguousUnauthorized:
+			reason = "refresh_ambiguous_unauthorized"
+		case ambiguous && failure.Category == amocrm.OAuthCategoryNetwork:
+			reason = "refresh_network_uncertain"
+		case ambiguous && failure.Category == amocrm.OAuthCategoryTemporary:
+			reason = "refresh_temporary_uncertain"
+		case rateLimited:
+			reason = "refresh_rate_limited"
+		}
+		action := "oauth.refresh_failed"
+		if definitive {
+			action = "oauth.refresh_rejected"
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO audit_log
+			(installation_id,actor_type,action,object_type,object_id,metadata)
+			VALUES($1,'oauth',$2,'installation',$1::uuid::text,
+				jsonb_strip_nulls(jsonb_build_object('operation',$3::text,'category',$4::text,
+					'status_code',$5::integer,'token_version',$6::bigint,'reason',$7::text)))`,
+			id, action, failure.Operation, failure.Category, statusValue, version, reason); err != nil {
 			return err
 		}
-		if err := p.recordReauth(ctx, tx, installation, "refresh_definitively_rejected"); err != nil {
-			return err
+		shouldMark := installation.Status != "disabled" && installation.Status != "uninstalled" &&
+			(failure.DefinitiveGrantRejection() || failure.Category == amocrm.OAuthCategoryAmbiguousUnauthorized)
+		if shouldMark {
+			if _, err := tx.Exec(ctx, `UPDATE installations SET status='reauth_required',updated_at=now() WHERE id=$1`, id); err != nil {
+				return err
+			}
+			if err := p.recordReauth(ctx, tx, installation, reason); err != nil {
+				return err
+			}
 		}
 	}
 	return tx.Commit(ctx)
@@ -610,6 +683,9 @@ type credential struct {
 	KeyVersion             int
 	LeaseHeld              bool
 	LeaseToken             *uuid.UUID
+	RefreshRetryAfter      *time.Time
+	RefreshUncertain       bool
+	LastFailureCategory    string
 }
 
 type credentialQuerier interface {
@@ -642,7 +718,10 @@ func loadCredentialFiltered(ctx context.Context, query credentialQuerier, instal
 			credentials.refresh_token_ciphertext, credentials.expires_at,
 			credentials.token_version, credentials.key_version,
 			credentials.lease_token IS NOT NULL AND credentials.lease_until IS NOT NULL
-				AND credentials.lease_until > now(), credentials.lease_token
+				AND credentials.lease_until > now(), credentials.lease_token,
+			CASE WHEN credentials.last_failure_token_version=credentials.token_version THEN credentials.refresh_retry_after END,
+			credentials.refresh_uncertain AND credentials.last_failure_token_version IS NOT DISTINCT FROM credentials.token_version,
+			COALESCE(credentials.last_failure_category,'')
 		FROM oauth_credentials credentials
 		JOIN installations installation ON installation.id = credentials.installation_id
 		JOIN integrations integration ON integration.id = installation.integration_id
@@ -664,6 +743,8 @@ func loadCredentialFiltered(ctx context.Context, query credentialQuerier, instal
 		&value.KeyVersion,
 		&value.LeaseHeld,
 		&value.LeaseToken,
+		&value.RefreshRetryAfter,
+		&value.RefreshUncertain, &value.LastFailureCategory,
 	)
 	if err != nil {
 		return credential{}, fmt.Errorf("load OAuth credential: %w", err)

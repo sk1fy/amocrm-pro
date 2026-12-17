@@ -220,32 +220,49 @@ func (c *stream) apply(ctx context.Context, tx pgx.Tx, e wire.Event) (string, er
 			return "", err
 		}
 	}
-	var sameScope bool
 	err = tx.QueryRow(ctx, `
-		SELECT EXISTS(SELECT 1 FROM platform_lifecycle.account_products p JOIN platform_lifecycle.accounts a ON a.id=p.account_id
-		WHERE p.installation_id=$1 AND p.integration_id=$2 AND p.product_id=$3 AND a.amo_account_id=$4)`,
-		c.id, e.Integration, product, account).Scan(&sameScope)
+		SELECT p.account_id FROM platform_lifecycle.account_products p JOIN platform_lifecycle.accounts a ON a.id=p.account_id
+		WHERE p.installation_id=$1 AND p.integration_id=$2 AND p.product_id=$3 AND a.amo_account_id=$4`,
+		c.id, e.Integration, product, account).Scan(&accountID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "installation_scope_conflict", nil
+	}
 	if err != nil {
 		return "", err
 	}
-	if !sameScope {
-		return "installation_scope_conflict", nil
+	if e.AccountDomain != "" {
+		if _, err := storeObservedDomain(ctx, tx, accountID, e.AccountDomain, "core_oauth", e.OccurredAt); err != nil {
+			return "", err
+		}
 	}
 
 	var episode uuid.UUID
+	var eventCheckID *uuid.UUID
 	switch e.Kind {
 	case wire.Installed, wire.Reinstalled:
 		episode = uuid.New()
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO platform_lifecycle.episodes(id,installation_id,generation,opened_at,installed_by)
-			VALUES($1,$2,$3,$4,NULLIF($5,'')::bigint)`, episode, c.id, e.Generation, e.OccurredAt, e.InstalledBy); err != nil {
+			INSERT INTO platform_lifecycle.episodes(id,installation_id,generation,opened_at,installed_by,oauth_source)
+			VALUES($1,$2,$3,$4,NULLIF($5,'')::bigint,NULLIF($6,''))`,
+			episode, c.id, e.Generation, e.OccurredAt, e.InstalledBy, e.OAuthSource); err != nil {
 			return "", err
 		}
 	case wire.Uninstalled:
+		checkID := e.Evidence.ID
+		if e.CheckID != nil {
+			checkID = *e.CheckID
+		}
+		eventCheckID = &checkID
+		receivedAt := e.OccurredAt
+		if e.ReceivedAt != nil {
+			receivedAt = *e.ReceivedAt
+		}
 		if err := tx.QueryRow(ctx, `
-			UPDATE platform_lifecycle.episodes SET closed_at=$3
+			UPDATE platform_lifecycle.episodes
+			SET closed_at=$3, disconnect_check_id=$4, disconnect_received_at=$5,
+				disconnect_hook_reason=NULLIF($6,'')
 			WHERE installation_id=$1 AND generation=$2 AND closed_at IS NULL RETURNING id`,
-			c.id, e.Generation, e.OccurredAt).Scan(&episode); err != nil {
+			c.id, e.Generation, e.OccurredAt, checkID, receivedAt, e.HookReason).Scan(&episode); err != nil {
 			return "", err
 		}
 		if e.Generation == 1 {
@@ -258,6 +275,12 @@ func (c *stream) apply(ctx context.Context, tx pgx.Tx, e wire.Event) (string, er
 			SELECT id FROM platform_lifecycle.episodes WHERE installation_id=$1 AND generation=$2`,
 			c.id, e.Generation).Scan(&episode); err != nil {
 			return "", err
+		}
+		if e.Kind == wire.Reauthorized && e.OAuthSource != "" {
+			if _, err := tx.Exec(ctx, `UPDATE platform_lifecycle.episodes SET oauth_source=$2 WHERE id=$1`,
+				episode, e.OAuthSource); err != nil {
+				return "", err
+			}
 		}
 	}
 
@@ -277,8 +300,10 @@ func (c *stream) apply(ctx context.Context, tx pgx.Tx, e wire.Event) (string, er
 		return "", err
 	}
 	_, err = tx.Exec(ctx, `
-		INSERT INTO platform_lifecycle.history(event_id,episode_id,kind,occurred_at)
-		VALUES($1,$2,$3,$4)`, e.ID, episode, e.Kind, e.OccurredAt)
+		INSERT INTO platform_lifecycle.history(
+			event_id,episode_id,kind,occurred_at,check_id,received_at,oauth_source,hook_reason)
+		VALUES($1,$2,$3,$4,$5,$6,NULLIF($7,''),NULLIF($8,''))`,
+		e.ID, episode, e.Kind, e.OccurredAt, eventCheckID, e.ReceivedAt, e.OAuthSource, e.HookReason)
 	return "", err
 }
 

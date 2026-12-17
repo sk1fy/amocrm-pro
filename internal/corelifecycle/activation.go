@@ -11,6 +11,8 @@ import (
 	wire "github.com/sk1fy/amocrm-pro/internal/platformlifecycle"
 )
 
+var ErrWidgetBlocked = errors.New("widget access denied by Platform")
+
 var ErrInvalidPromo = errors.New("promo code unavailable")
 
 var ErrActivationUnavailable = errors.New("activation unavailable for this installation")
@@ -53,9 +55,11 @@ func (c *ActivationClient) Apply(ctx context.Context, input wire.ActivationReque
 			return result, errors.New("invalid activation response")
 		}
 		return result, nil
+	case http.StatusForbidden:
+		return result, ErrWidgetBlocked
 	case http.StatusUnprocessableEntity:
 		return result, ErrInvalidPromo
-	case http.StatusNotFound:
+	case http.StatusNotFound, http.StatusConflict:
 		return result, ErrActivationUnavailable
 	default:
 		return result, errors.New("Platform activation unavailable")

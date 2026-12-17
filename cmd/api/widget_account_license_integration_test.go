@@ -57,7 +57,7 @@ func TestWidgetAccountLicenseIntake(t *testing.T) {
 	router := chi.NewRouter()
 	var reports []wire.AccountLicenseRequest
 	var backendErr error
-	registerWidgetAccountLicense(router, journal.AccountLicenseScope, func(_ context.Context, request wire.AccountLicenseRequest) error {
+	registerWidgetAccountLicense(router, journal, func(_ context.Context, request wire.AccountLicenseRequest) error {
 		reports = append(reports, request)
 		return backendErr
 	}, func(consume bool, next http.Handler) http.Handler {
@@ -136,6 +136,13 @@ func TestWidgetAccountLicenseIntake(t *testing.T) {
 	checkAccessTest(t, tx.Commit(ctx))
 	pilot.save(t, ctx, oauthStore)
 	request(widgetAccountLicensePath, hints, staleToken, http.StatusNotFound)
+	err = journal.WithCurrentAuthorization(ctx, first.Scope, func(context.Context) error {
+		t.Fatal("stale authorization reached Platform")
+		return nil
+	})
+	if !errors.Is(err, corelifecycle.ErrActivationUnavailable) {
+		t.Fatalf("unexpected stale scope error: %v", err)
+	}
 	var authorizationBody []byte
 	checkAccessTest(t, pool.QueryRow(ctx, `
 		SELECT l.body
@@ -157,8 +164,12 @@ func TestWidgetAccountLicenseIntake(t *testing.T) {
 		t.Fatalf("Platform outage response is not retryable: %v %s", response.Header(), response.Body)
 	}
 	backendErr = nil
-	request(widgetAccountLicensePath, hints, signedAt(authNow().Unix()), http.StatusNoContent)
+	request(widgetAccountLicensePath, `{"tariffName":"Базовый","paid_till":1795776000}`, signedAt(authNow().Unix()), http.StatusNoContent)
 	if len(reports) != 3 || reports[2].Scope.Generation != 2 || reports[2].Scope.AuthorizationSequence <= first.Scope.AuthorizationSequence {
 		t.Fatalf("reinstall did not advance Platform report scope: %+v", reports)
+	}
+	if hints := reports[2].Hints; hints.TariffName == nil || *hints.TariffName != "Базовый" ||
+		hints.PaidTill == nil || *hints.PaidTill != 1795776000 {
+		t.Fatal("Core lost the optional tariff fields")
 	}
 }

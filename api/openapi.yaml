@@ -214,11 +214,12 @@ paths:
     get:
       tags: [OAuth]
       operationId: receiveAmoCRMDisconnect
-      summary: Accept a signed amoCRM disconnect notification for Compact Fields or Client Avatar.
+      summary: Accept a signed amoCRM disconnect notification for Compact Fields, Client Avatar or Dynamic Fields.
       description: |
-        A signed notification queues verification of the current OAuth grant.
-        Core records a removal only after amoCRM confirms denial of the grant.
-        The query string must not be logged.
+        A signed notification queues verification of the current connection and
+        widget state. This path records diagnostic evidence only, including
+        explicit inactive results. It cannot automatically close an installation.
+        The unsigned hook_reason is normalized for audit. Never log the query.
       parameters:
         - $ref: '#/components/parameters/RequestID'
         - name: client_uuid
@@ -233,6 +234,11 @@ paths:
           in: query
           required: true
           schema: {type: string, pattern: '^[0-9a-fA-F]{64}$'}
+        - name: hook_reason
+          in: query
+          required: false
+          description: Unsigned amoCRM reason. Unknown values are normalized without echoing input.
+          schema: {type: string, maxLength: 128}
       responses:
         '202':
           description: Queued for verification or already processed.
@@ -2783,6 +2789,9 @@ components:
                 one-time state consumption or code claim, including preclaim
                 capacity/rate denial. Consumed, uncertain and unclassified
                 failures are false and require restarting authorization.
+            category:
+              type: string
+              description: Safe failure category without provider bodies, URLs or secrets.
           required:
           - code
           - message

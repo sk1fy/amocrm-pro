@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -69,17 +70,39 @@ func DeliveryHandler(store *Store, origin, identityDir string) (jobs.Handler, er
 			EventID uuid.UUID `json:"event_id"`
 		}
 		if job.InstallationID == nil || job.ResourceID == nil || job.ResourceType == nil ||
-			*job.ResourceType != "platform_lifecycle" || json.Unmarshal(job.Payload, &payload) != nil ||
+			(*job.ResourceType != "platform_lifecycle" && *job.ResourceType != "platform_lifecycle_diagnostic" && *job.ResourceType != "platform_usage") ||
+			json.Unmarshal(job.Payload, &payload) != nil ||
 			payload.EventID == uuid.Nil || *job.ResourceID != payload.EventID.String() {
 			return nil, jobs.Permanent("invalid_lifecycle_delivery", errors.New("invalid Platform delivery job scope"))
 		}
 		var raw []byte
-		err := store.pool.QueryRow(ctx, `
-			SELECT body FROM platform_lifecycle_ledger WHERE event_id=$1 AND installation_id=$2`, payload.EventID, job.InstallationID).Scan(&raw)
-		if err != nil {
-			return nil, err
+		requestEndpoint := endpoint.String()
+		if job.ResourceType != nil && *job.ResourceType == "platform_lifecycle_diagnostic" {
+			err := store.pool.QueryRow(ctx, `
+				SELECT body FROM platform_lifecycle_diagnostic_ledger WHERE event_id=$1 AND installation_id=$2`, payload.EventID, job.InstallationID).Scan(&raw)
+			if err != nil {
+				return nil, err
+			}
+			target := *endpoint
+			target.Path = wire.DiagnosticsPath
+			requestEndpoint = target.String()
+		} else if job.ResourceType != nil && *job.ResourceType == "platform_usage" {
+			err := store.pool.QueryRow(ctx, `
+				SELECT body FROM widget_feature_usage WHERE event_id=$1 AND installation_id=$2`, payload.EventID, job.InstallationID).Scan(&raw)
+			if err != nil {
+				return nil, err
+			}
+			target := *endpoint
+			target.Path = wire.UsagePath
+			requestEndpoint = target.String()
+		} else {
+			err := store.pool.QueryRow(ctx, `
+				SELECT body FROM platform_lifecycle_ledger WHERE event_id=$1 AND installation_id=$2`, payload.EventID, job.InstallationID).Scan(&raw)
+			if err != nil {
+				return nil, err
+			}
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint.String(), bytes.NewReader(raw))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, requestEndpoint, bytes.NewReader(raw))
 		if err != nil {
 			return nil, err
 		}
@@ -89,13 +112,28 @@ func DeliveryHandler(store *Store, origin, identityDir string) (jobs.Handler, er
 			return nil, errors.New("Platform lifecycle delivery unavailable")
 		}
 		defer response.Body.Close()
-		if err := deliveryResponseError(response, time.Now()); err != nil {
+		if err := deliveryRouteError(response, time.Now(), *job.ResourceType); err != nil {
 			return nil, err
 		}
 		body, err := io.ReadAll(io.LimitReader(response.Body, wire.MaxBody+1))
 		var receipt wire.Receipt
-		if err != nil || wire.Decode(body, &receipt) != nil || receipt.EventID != payload.EventID || receipt.State != "recorded" {
+		if err != nil || wire.Decode(body, &receipt) != nil || receipt.EventID != payload.EventID {
 			return nil, errors.New("invalid Platform lifecycle receipt")
+		}
+		if receipt.State != "recorded" {
+			return nil, errors.New("invalid Platform lifecycle receipt")
+		}
+		if job.ResourceType != nil && *job.ResourceType == "platform_usage" {
+			if _, err := store.pool.Exec(ctx, `UPDATE widget_feature_usage SET delivered_at=COALESCE(delivered_at,now()) WHERE event_id=$1`, payload.EventID); err != nil {
+				return nil, err
+			}
+			return json.Marshal(receipt)
+		}
+		if job.ResourceType != nil && *job.ResourceType == "platform_lifecycle_diagnostic" {
+			if _, err := store.pool.Exec(ctx, `UPDATE platform_lifecycle_diagnostic_ledger SET delivered_at=COALESCE(delivered_at,now()) WHERE event_id=$1`, payload.EventID); err != nil {
+				return nil, err
+			}
+			return json.Marshal(receipt)
 		}
 		if _, err := store.pool.Exec(ctx, `
 			INSERT INTO platform_lifecycle_deliveries(event_id) VALUES($1) ON CONFLICT DO NOTHING`,
@@ -106,6 +144,22 @@ func DeliveryHandler(store *Store, origin, identityDir string) (jobs.Handler, er
 	}, nil
 }
 
+// Distinguish an unavailable new route on rollback from a real scope
+// rejection by a compatible consumer. The latter needs reconciliation.
+func deliveryRouteError(response *http.Response, now time.Time, resource string) error {
+	if response.StatusCode == http.StatusNotFound && (resource == "platform_usage" || resource == "platform_lifecycle_diagnostic") {
+		var parsed struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		if response.Body == nil || json.NewDecoder(io.LimitReader(response.Body, 4096)).Decode(&parsed) != nil || parsed.Error.Code != "scope_unmapped" {
+			return jobs.Retryable("platform_lifecycle_unavailable", time.Minute, errors.New("Platform intake route unavailable"))
+		}
+	}
+	return deliveryResponseError(response, now)
+}
+
 func deliveryResponseError(response *http.Response, now time.Time) error {
 	switch response.StatusCode {
 	case http.StatusAccepted:
@@ -113,7 +167,7 @@ func deliveryResponseError(response *http.Response, now time.Time) error {
 	case http.StatusConflict:
 		return jobs.Permanent("platform_lifecycle_conflict", errors.New("Platform lifecycle conflict requires reconciliation"))
 	case http.StatusBadRequest, http.StatusForbidden, http.StatusUnauthorized, http.StatusNotFound:
-		return jobs.Permanent("platform_lifecycle_rejected", errors.New("Platform rejected lifecycle delivery"))
+		return jobs.Permanent("platform_lifecycle_rejected", fmt.Errorf("Platform rejected lifecycle delivery: HTTP %d", response.StatusCode))
 	case http.StatusTooManyRequests, http.StatusServiceUnavailable:
 		return jobs.Retryable("platform_lifecycle_unavailable", retryAfter(response.Header.Get("Retry-After"), now),
 			errors.New("Platform lifecycle receipt unavailable"))
@@ -175,6 +229,55 @@ func (s *Store) Replay(ctx context.Context, installation uuid.UUID, first, last 
 	}
 	for _, event := range events {
 		if err := s.enqueue(ctx, tx, installation, event); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+// ReplayDiagnostic queues only a missing acknowledgement. The original
+// event ID, check, timestamps and body are immutable. No OAuth or uninstall is run.
+func (s *Store) ReplayDiagnostic(ctx context.Context, installation, event uuid.UUID) error {
+	return s.replayUnacknowledged(ctx, installation, event, "platform_lifecycle_diagnostic")
+}
+
+// ReplayUsage redelivers the original proof even after retry exhaustion.
+func (s *Store) ReplayUsage(ctx context.Context, installation, event uuid.UUID) error {
+	return s.replayUnacknowledged(ctx, installation, event, "platform_usage")
+}
+
+func (s *Store) replayUnacknowledged(ctx context.Context, installation, event uuid.UUID, resource string) error {
+	if installation == uuid.Nil || event == uuid.Nil {
+		return errors.New("installation and event are required")
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var delivered bool
+	query := `SELECT delivered_at IS NOT NULL FROM platform_lifecycle_diagnostic_ledger
+	WHERE installation_id=$1 AND event_id=$2 FOR UPDATE`
+	if resource == "platform_usage" {
+		query = `SELECT delivered_at IS NOT NULL FROM widget_feature_usage
+	WHERE installation_id=$1 AND event_id=$2 FOR UPDATE`
+	}
+	if err = tx.QueryRow(ctx, query, installation, event).Scan(&delivered); err != nil {
+		return err
+	}
+	if delivered {
+		return tx.Commit(ctx)
+	}
+	var pending bool
+	if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM jobs WHERE installation_id=$1 AND type=$2
+	 AND resource_type=$4 AND resource_id=$3 AND status IN ('queued','processing','retry'))`,
+		installation, JobType, event.String(), resource).Scan(&pending); err != nil {
+		return err
+	}
+	if !pending {
+		_, err = s.jobs.EnqueueTx(ctx, tx, jobs.EnqueueParams{InstallationID: &installation, Type: JobType,
+			ResourceType: resource, ResourceID: event.String(), Payload: map[string]any{"event_id": event}, MaxAttempts: 8})
+		if err != nil {
 			return err
 		}
 	}

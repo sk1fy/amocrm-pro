@@ -51,3 +51,7 @@ func (g *Gateway) GetAccount(ctx context.Context, accountDomain, accessToken str
 	}
 	return Account{ID: response.ID, Subdomain: response.Subdomain, CurrentUserID: response.CurrentUserID}, nil
 }
+
+func (g *Gateway) CheckWidget(ctx context.Context, accountDomain, accessToken, clientUUID string) (amocrm.WidgetCheck, error) {
+	return g.client.CheckWidget(ctx, accountDomain, accessToken, clientUUID)
+}

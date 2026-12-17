@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/sk1fy/amocrm-pro/internal/integration/amocrm"
 	"github.com/sk1fy/amocrm-pro/internal/oauthcallback"
 	"github.com/sk1fy/amocrm-pro/internal/transport/httpmiddleware"
 )
@@ -73,9 +74,9 @@ func (h *Handler) Start(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		if !errors.Is(err, ErrIntegrationNotFound) && !errors.Is(err, ErrInvalidState) {
-			h.logger.Error("start OAuth", "error", err, "request_id", httpmiddleware.RequestIDFromContext(r.Context()))
+			h.logger.Error("start OAuth", "category", "start_failed", "request_id", httpmiddleware.RequestIDFromContext(r.Context()))
 		}
-		writeOAuthError(w, http.StatusBadRequest, "invalid_argument", "cannot start authorization", false)
+		writeOAuthErrorCategory(w, http.StatusBadRequest, "invalid_argument", "cannot start authorization", false, "invalid_request")
 		return
 	}
 	http.Redirect(w, r, authorizeURL, http.StatusFound)
@@ -94,7 +95,7 @@ func (h *Handler) Callback(w http.ResponseWriter, r *http.Request) {
 	}
 	if denied != "" {
 		h.consume(r.Context(), state)
-		writeOAuthError(w, http.StatusBadRequest, "invalid_argument", "authorization failed", false)
+		writeOAuthErrorCategory(w, http.StatusBadRequest, "invalid_argument", "authorization failed", false, "user_denied")
 		return
 	}
 	if len(code) > maxOAuthCode || len(referer) > maxReferer {
@@ -105,8 +106,8 @@ func (h *Handler) Callback(w http.ResponseWriter, r *http.Request) {
 	var err error
 	if len(query["state"]) > 1 {
 		err = ErrInvalidState
-	} else if private := oauthcallback.PrivateInstall(query); private || (state == "" && query.Has("from_widget")) {
-		result, err = h.flow.installCallback(r.Context(), clientID, code, referer, private)
+	} else if kind := oauthcallback.Classify(query); kind != oauthcallback.KindState {
+		result, err = h.flow.installCallback(r.Context(), clientID, code, referer, kind == oauthcallback.KindPrivate)
 	} else {
 		result, err = h.flow.Callback(r.Context(), state, code, referer)
 	}
@@ -124,15 +125,16 @@ func (h *Handler) Callback(w http.ResponseWriter, r *http.Request) {
 			message = "authorization failed; restart authorization"
 		}
 		if errors.Is(err, ErrProductArchived) {
-			writeOAuthError(w, http.StatusForbidden, "widget_archived", "Виджет в архиве. Новые установки закрыты.", false)
+			writeOAuthErrorCategory(w, http.StatusForbidden, "widget_archived", "Виджет в архиве. Новые установки закрыты.", false, "widget_archived")
 			return
 		}
 		if retryable && errors.Is(err, errInstallCapacity) {
 			status, code = http.StatusTooManyRequests, "rate_limited"
 			w.Header().Set("Retry-After", "1")
 		}
-		h.logger.Error("complete OAuth", "error", err, "request_id", httpmiddleware.RequestIDFromContext(r.Context()))
-		writeOAuthError(w, status, code, message, retryable)
+		category := callbackCategory(err)
+		h.logger.Error("complete OAuth", "category", category, "request_id", httpmiddleware.RequestIDFromContext(r.Context()))
+		writeOAuthErrorCategory(w, status, code, message, retryable, category)
 		return
 	}
 	if result.browserReturnURL != "" {
@@ -198,13 +200,50 @@ type oauthErrorFields struct {
 	Message   string `json:"message"`
 	RequestID string `json:"request_id"`
 	Retryable bool   `json:"retryable"`
+	Category  string `json:"category,omitempty"`
 }
 
 func writeOAuthError(w http.ResponseWriter, status int, code, message string, retryable bool) {
+	writeOAuthErrorCategory(w, status, code, message, retryable, "")
+}
+
+func writeOAuthErrorCategory(w http.ResponseWriter, status int, code, message string, retryable bool, category string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(oauthErrorBody{Error: oauthErrorFields{
 		Code: code, Message: message, RequestID: w.Header().Get("X-Request-ID"), Retryable: retryable,
+		Category: category,
 	}})
+}
+
+func callbackCategory(err error) string {
+	switch {
+	case errors.Is(err, ErrInvalidState):
+		return "invalid_state"
+	case errors.Is(err, errInstallCapacity):
+		return "rate_limited"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "deadline_exceeded"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	}
+	switch callbackStage(err) {
+	case "exchange":
+		var apiErr *amocrm.APIError
+		if errors.As(err, &apiErr) {
+			if apiErr.Category == amocrm.OAuthCategoryInvalidGrant {
+				return "oauth_code_expired_or_used"
+			}
+			if apiErr.Category == amocrm.OAuthCategoryRateLimited {
+				return "provider_rate_limited"
+			}
+		}
+		return "provider_exchange_unavailable"
+	case "account":
+		return "provider_account_unavailable"
+	case "save":
+		return "storage_unavailable"
+	}
+	return "callback_unavailable"
 }

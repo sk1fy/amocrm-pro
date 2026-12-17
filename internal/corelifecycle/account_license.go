@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -16,6 +17,14 @@ import (
 func (s *Store) AccountLicenseScope(ctx context.Context, principal widgetauth.Principal, receivedAt time.Time) (wire.ActivationScope, error) {
 	scope, err := s.AccessProofScope(ctx, principal)
 	if err != nil {
+		reason := "scope_unavailable"
+		switch {
+		case errors.Is(err, ErrAccessProofPolicy):
+			reason = "mapping_unavailable"
+		case errors.Is(err, ErrAccessProofDenied):
+			reason = "scope_denied"
+		}
+		slog.InfoContext(ctx, "widget account license rejected", "reason", reason)
 		return wire.ActivationScope{}, err
 	}
 	var body []byte
@@ -25,6 +34,7 @@ func (s *Store) AccountLicenseScope(ctx context.Context, principal widgetauth.Pr
 		WHERE c.installation_id=$1 AND c.generation=$2 AND c.authorization_sequence=$3 AND NOT c.closed`,
 		scope.Installation, scope.Generation, scope.AuthorizationSequence).Scan(&body)
 	if errors.Is(err, pgx.ErrNoRows) {
+		slog.InfoContext(ctx, "widget account license rejected", "reason", "authorization_ledger_unavailable")
 		return wire.ActivationScope{}, ErrAccessProofDenied
 	}
 	if err != nil {
@@ -39,10 +49,16 @@ func (s *Store) AccountLicenseScope(ctx context.Context, principal widgetauth.Pr
 	// have only whole-second precision. Ask for a fresh report in that window.
 	issuedAt := principal.TokenIssuedAt
 	authorizedSecond := authorization.OccurredAt.Truncate(time.Second)
+	if issuedAt.IsZero() {
+		slog.WarnContext(ctx, "widget account license rejected", "reason", "issued_at_missing")
+		return wire.ActivationScope{}, ErrAccessProofDenied
+	}
 	if issuedAt.Before(authorizedSecond) || receivedAt.Before(authorization.OccurredAt) {
+		slog.InfoContext(ctx, "widget account license rejected", "reason", "authorization_changed")
 		return wire.ActivationScope{}, ErrAccessProofDenied
 	}
 	if scope.AuthorizationSequence > 1 && !issuedAt.After(authorization.OccurredAt.Add(principal.TokenClockLeeway).Truncate(time.Second)) {
+		slog.InfoContext(ctx, "widget account license deferred", "reason", "authorization_overlap")
 		return wire.ActivationScope{}, errors.New("widget token issue time overlaps the current authorization change")
 	}
 	return wire.ActivationScope{

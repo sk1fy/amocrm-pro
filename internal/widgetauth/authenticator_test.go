@@ -164,6 +164,7 @@ func TestAuthenticateReturnsVerifiedPrincipalAndConsumesToken(t *testing.T) {
 		principal.UserID != 87654321 ||
 		principal.ClientUUID != testClientUUID ||
 		principal.Issuer != "https://subdomain.amocrm.ru" ||
+		principal.TokenIssuedAt != testNow.Add(-time.Minute).UTC() ||
 		principal.TokenID != testTokenID {
 		t.Fatalf("Authenticate() principal = %+v", principal)
 	}
@@ -192,7 +193,7 @@ func TestVerifyReturnsGrantWithoutConsumingToken(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Verify() error = %v", err)
 	}
-	if principal.TokenID != testTokenID ||
+	if principal.TokenID != testTokenID || principal.TokenIssuedAt != testNow.Add(-time.Minute).UTC() ||
 		!principal.TokenRetainUntil.Equal(testNow.Add(10*time.Minute)) {
 		t.Fatalf("Verify() principal = %+v", principal)
 	}

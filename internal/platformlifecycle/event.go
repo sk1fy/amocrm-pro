@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"regexp"
 	"strconv"
 	"time"
 
@@ -39,7 +40,47 @@ const (
 	Unknown        Authorization = "unknown"
 )
 
+// OAuthSource records the verified callback shape that authorized the
+// installation. Older Core versions omit it.
+const (
+	OAuthSourceState      = "state"
+	OAuthSourceFromWidget = "from_widget"
+	OAuthSourcePrivate    = "private_install"
+)
+
+// Disconnect hook reasons are not signed and never prove removal by
+// themselves. Unknown values are normalized before storage.
+const (
+	HookReasonIntegrationUninstalled     = "integration_uninstalled"
+	HookReasonLastAdminUserAccessRevoked = "last_admin_user_access_revoked"
+	HookReasonUnknown                    = "unknown"
+	HookReasonMissing                    = "missing"
+)
+
+func ValidHookReason(value string) bool {
+	switch value {
+	case HookReasonIntegrationUninstalled, HookReasonLastAdminUserAccessRevoked, HookReasonUnknown, HookReasonMissing:
+		return true
+	}
+	return false
+}
+
+func ValidOAuthSource(value string) bool {
+	switch value {
+	case OAuthSourceState, OAuthSourceFromWidget, OAuthSourcePrivate:
+		return true
+	}
+	return false
+}
+
+var oauthAccountDomain = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.(?:amocrm\.ru|amocrm\.com|kommo\.com)$`)
+
+func ValidOAuthAccountDomain(host string) bool {
+	return oauthAccountDomain.MatchString(host)
+}
+
 type Event struct {
+	AccountDomain string        `json:"account_domain,omitempty"`
 	InstalledBy   string        `json:"installed_by,omitempty"`
 	Version       int           `json:"schema_version"`
 	Account       string        `json:"amo_account_id"`
@@ -52,6 +93,10 @@ type Event struct {
 	Sequence      int64         `json:"sequence"`
 	Authorization Authorization `json:"authorization,omitempty"`
 	Evidence      Evidence      `json:"evidence"`
+	OAuthSource   string        `json:"oauth_source,omitempty"`
+	ReceivedAt    *time.Time    `json:"received_at,omitempty"`
+	CheckID       *uuid.UUID    `json:"check_id,omitempty"`
+	HookReason    string        `json:"hook_reason,omitempty"`
 }
 
 type Evidence struct {
@@ -108,6 +153,28 @@ func DecodeEvent(raw []byte) (Event, error) {
 	}
 	if event.Evidence.Source != source || (event.Kind != AuthorizationChanged && event.Authorization != "") {
 		return event, errors.New("invalid lifecycle evidence or authorization")
+	}
+	if event.OAuthSource != "" {
+		if (event.Kind != Installed && event.Kind != Reauthorized && event.Kind != Reinstalled) ||
+			!ValidOAuthSource(event.OAuthSource) {
+			return event, errors.New("invalid OAuth source")
+		}
+	}
+	if event.AccountDomain != "" && (source != "core_oauth" || !ValidOAuthAccountDomain(event.AccountDomain)) {
+		return event, errors.New("invalid OAuth account domain")
+	}
+	if event.ReceivedAt != nil {
+		if event.Kind != Uninstalled || event.ReceivedAt.IsZero() || event.OccurredAt.Before(*event.ReceivedAt) {
+			return event, errors.New("invalid disconnect receipt time")
+		}
+	}
+	if event.CheckID != nil && *event.CheckID == uuid.Nil {
+		return event, errors.New("invalid check identity")
+	}
+	if event.HookReason != "" {
+		if event.Kind != Uninstalled || !ValidHookReason(event.HookReason) {
+			return event, errors.New("invalid disconnect hook reason")
+		}
 	}
 	return event, nil
 }

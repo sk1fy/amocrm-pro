@@ -18,6 +18,14 @@ import (
 	"github.com/sk1fy/amocrm-pro/internal/productplatform/storage"
 )
 
+type lifecycleBFFTransport struct{ http.RoundTripper }
+
+func (tr lifecycleBFFTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	req = req.Clone(req.Context())
+	req.Header.Set("X-Platform-Widget-Lifecycle", "1")
+	return tr.RoundTripper.RoundTrip(req)
+}
+
 func TestPlatformFeedAcrossReplicas(t *testing.T) {
 	for _, name := range []string{"PLATFORM_TEST_BINARY", "PLATFORM_TEST_CERTS_DIR", "PLATFORM_TEST_OWNER_DSN", "PLATFORM_TEST_JOBS_DSN", "PLATFORM_TEST_ACCESS_DSN"} {
 		if os.Getenv(name) == "" {
@@ -141,6 +149,12 @@ func TestPlatformFeedAcrossReplicas(t *testing.T) {
 	managerRequest(t, manager, http.MethodPut, second.private+review.reviewPath(), all, review, privateReason, http.StatusOK)
 	profile := newManagerTestCommand(account, 1)
 	managerRequest(t, manager, http.MethodPatch, first.private+managerPath+"accounts/"+account.String()+"/profile", all, profile, `{"note":"private profile note","display_name":"Private Name","reason":"private profile reason"}`, http.StatusOK)
+	var containsProfile bool
+	mustManager(t, owner.QueryRow(ctx, `SELECT convert_from(response,'UTF8')::jsonb ?| ARRAY['free_widget_profile','widget_license']
+        FROM platform_manager.commands WHERE id=$1`, profile.id).Scan(&containsProfile))
+	if containsProfile {
+		t.Fatal("command receipt copied live widget observations")
+	}
 	audit := newManagerTestCommand(account, 1)
 	managerRequest(t, manager, http.MethodPost, first.private+managerPath+"accounts/"+account.String()+"/portrait/audit-dates", all, audit, `{"date":"2026-09-13","note":"private audit note"}`, http.StatusOK)
 	renewal := newManagerTestCommand(account, 1)
@@ -165,6 +179,36 @@ func TestPlatformFeedAcrossReplicas(t *testing.T) {
 			t.Fatalf("private event field escaped: %s", secret)
 		}
 	}
+	withLifecycle := &http.Client{Transport: lifecycleBFFTransport{manager.Transport}, Timeout: manager.Timeout}
+	for _, tc := range []struct {
+		path       string
+		actor      managerTestActor
+		withAuthor bool
+	}{
+		{history, clientsOnly, true},
+		{"feed", all, true},
+		{"feed", feedOnly, false},
+	} {
+		got := managerJSON[eventPage](t, managerRequest(t, withLifecycle, http.MethodGet, first.private+managerPath+tc.path+"?kind=access_renewed", tc.actor, none, "", http.StatusOK).body)
+		if len(got.Items) != 1 || got.Items[0].ID != renewalID || (got.Items[0].ActorID != nil) != tc.withAuthor ||
+			tc.withAuthor && *got.Items[0].ActorID != all.subject {
+			t.Fatalf("renewal author outside requested actor scope: %+v", got.Items)
+		}
+	}
+	diagnosticID := uuid.New()
+	_, err = owner.Exec(ctx, `INSERT INTO platform_lifecycle.diagnostics(event_id,installation_id,integration_id,amo_account_id,product_id,generation,kind,occurred_at,body)
+ VALUES($1,$2,$3,9007199254740993,$4,2,'disconnect_received',now(),'{}')`, diagnosticID, pilot.installation, pilot.integration, pilot.product)
+	mustManager(t, err)
+	var oldVisible bool
+	mustManager(t, owner.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM platform_manager.business_events WHERE id=$1)`, diagnosticID).Scan(&oldVisible))
+	if oldVisible {
+		t.Fatal("legacy Platform would expose diagnostics without an explicit request")
+	}
+	diagnostics := get(first.private, history+"?kind=disconnect_received&page=1", clientsOnly)
+	if len(diagnostics.Items) != 1 || diagnostics.Items[0].ID != diagnosticID || diagnostics.Total == nil || *diagnostics.Total != 1 {
+		t.Fatal("explicit disconnect query lost diagnostic")
+	}
+	// The ordinary timeline below must keep its original size and cursor shape.
 	historyFacts := get(first.private, history, clientsOnly)
 	if !slices.EqualFunc(facts.Items, historyFacts.Items, func(a, b businessEvent) bool { return a.ID == b.ID }) {
 		t.Fatal("mutation event identities differ across endpoints")
@@ -337,9 +381,13 @@ func TestPlatformFeedAcrossReplicas(t *testing.T) {
 	tx, err := owner.Begin(ctx)
 	mustManager(t, err)
 	defer func() { _ = tx.Rollback(ctx) }()
-	sourceCount := `SELECT (SELECT count(*) FROM platform_lifecycle.history)+(SELECT count(*) FROM platform_manager.review_events)+(SELECT count(*) FROM platform_manager.account_change_events)`
+	sourceCount := `SELECT (SELECT count(*) FROM platform_lifecycle.diagnostics)+(SELECT count(*) FROM platform_lifecycle.history)+(SELECT count(*) FROM platform_manager.review_events)+(SELECT count(*) FROM platform_manager.account_change_events)`
 	var beforeDown, afterDown int64
 	mustManager(t, tx.QueryRow(ctx, sourceCount).Scan(&beforeDown))
+	// Migration 54 now layers the diagnostic view over the legacy feed.
+	// Drop only this dependent read projection, keeping the diagnostic ledger.
+	_, err = tx.Exec(ctx, `DROP VIEW platform_manager.lifecycle_business_events`)
+	mustManager(t, err)
 	down, err := os.ReadFile("../../migrations-platform/000010_manager_feed.down.sql")
 	mustManager(t, err)
 	_, err = tx.Exec(ctx, string(down))

@@ -26,18 +26,27 @@ than dropping tables manually.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `WIDGET_INTEGRATION_RATE_PER_SECOND` | 100 | Shared widget requests per integration per API process |
+| `WIDGET_INTEGRATION_RATE_PER_SECOND` | 150 | Shared widget requests per integration per API process |
 | `WIDGET_INTEGRATION_BURST` | 200 | Maximum initial/refilled integration burst |
-| `WIDGET_INSTALLATION_RATE_PER_SECOND` | 10 | Shared widget requests per installation per API process |
+| `WIDGET_INSTALLATION_RATE_PER_SECOND` | 15 | Shared widget requests per installation per API process |
 | `WIDGET_INSTALLATION_BURST` | 20 | Installation burst |
 | `WIDGET_LIMITER_INACTIVE_TTL` | 10m | Idle bucket lifetime; must cover full burst refill |
 | `WIDGET_LIMITER_MAX_ENTRIES` | 10000 | Maximum entries in each of the two caches |
 | `WORKER_INTEGRATION_CONCURRENCY` | 2 | Cluster-wide live processing leases per integration; same cap for the separate platform lane |
 | `WORKER_CONCURRENCY` | 4 | Local execution slots per worker process |
 
-API limits apply to bootstrap, ping, product actions/rule configuration and job
-polling together. Multiple accounts of one integration share its integration
-budget. A denied request spends neither token bucket and does not consume its
+The table shows the defaults for the local candidate. At the time of
+[ADR-0077](../adr/0077-widget-rate-limits.md), production used 10 requests/s
+per installation and 100 per integration pending rollout. Both environments
+use bursts of 20 per installation and 200 per integration.
+Explicit environment values override the defaults. Check both rates and bursts
+in the running API container after recreation. To roll back the rate change,
+set the previous rates explicitly and recreate the Core API container.
+
+Connection, activation, access proof, account license, usage, bootstrap, ping,
+product actions, rule configuration and job polling share these limits.
+Multiple accounts of one integration share its integration budget. A denied
+request spends neither token bucket and does not consume its
 disposable JWT or idempotency key. Respect `Retry-After` on HTTP 429. If the JWT
 has expired by the retry, obtain a fresh one and keep the same idempotency key.
 

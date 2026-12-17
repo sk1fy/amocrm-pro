@@ -6,7 +6,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/sk1fy/amocrm-pro/internal/corelifecycle"
 	"github.com/sk1fy/amocrm-pro/internal/integration/amocrm"
 	"github.com/sk1fy/amocrm-pro/internal/jobs"
 	"github.com/sk1fy/amocrm-pro/internal/oauth"
@@ -44,6 +45,7 @@ type disconnectGateway struct {
 	refreshErr error
 	probe      func(string) error
 	refresh    func() (oauth.Token, error)
+	check      func(string) (amocrm.WidgetCheck, error)
 }
 
 func (g disconnectGateway) GetAccount(_ context.Context, _, token string) (oauth.Account, error) {
@@ -58,6 +60,13 @@ func (g disconnectGateway) Refresh(context.Context, string, string, string, stri
 		return g.refresh()
 	}
 	return oauth.Token{}, g.refreshErr
+}
+
+func (g disconnectGateway) CheckWidget(_ context.Context, _, _, client string) (amocrm.WidgetCheck, error) {
+	if g.check != nil {
+		return g.check(client)
+	}
+	return amocrm.WidgetCheck{State: amocrm.WidgetStateActive, Version: "1.0.0", Reason: "active_true"}, nil
 }
 
 func TestWidgetDisconnectAppearsInManagerInstallations(t *testing.T) {
@@ -105,6 +114,8 @@ func TestWidgetDisconnectAppearsInManagerInstallations(t *testing.T) {
 			require(t, err)
 
 			accountID := int64(617700 + index)
+			widgetState := amocrm.WidgetCheck{State: amocrm.WidgetStateActive, Version: "1.0.0", Reason: "active_true"}
+			widgetCheck := func(string) (amocrm.WidgetCheck, error) { return widgetState, nil }
 			save := func() oauth.InstallationResult {
 				t.Helper()
 				result, err := store.SaveInstallation(ctx, integration, oauth.Account{ID: accountID},
@@ -113,6 +124,19 @@ func TestWidgetDisconnectAppearsInManagerInstallations(t *testing.T) {
 				return result
 			}
 			installation := save()
+			fallback, err := store.EnsureIntegration(ctx, oauth.IntegrationInput{
+				Code: fmt.Sprintf("fixture-fallback-%d", index), ClientID: uuid.NewString(),
+				ClientSecret: "synthetic-fallback-secret", RedirectURI: "https://core.test/oauth/amocrm/callback",
+				WebhookEvents: []string{},
+			})
+			require(t, err)
+			_, err = core.Exec(ctx, `INSERT INTO platform_lifecycle_integrations (integration_id,product_code,auto_enroll) VALUES ($1,$2,true)`, fallback.ID, fallback.Code)
+			require(t, err)
+			_, err = store.SaveInstallation(ctx, fallback, oauth.Account{ID: accountID},
+				"disconnect-fixture.amocrm.ru", oauth.Token{
+					AccessToken: "candidate-access", RefreshToken: "candidate-refresh", ExpiresIn: 7200,
+				})
+			require(t, err)
 			deliver := func(sequence int64) {
 				t.Helper()
 				var body []byte
@@ -206,7 +230,7 @@ func TestWidgetDisconnectAppearsInManagerInstallations(t *testing.T) {
 				revoked = &amocrm.APIError{Kind: amocrm.ErrorUnauthorized, StatusCode: 401, InvalidRefreshToken: true}
 			}
 			worker := oauth.NewDisconnectJobHandler(store, disconnectGateway{
-				account: accountID, probeErr: denied, refreshErr: revoked,
+				account: accountID, probeErr: denied, refreshErr: revoked, check: widgetCheck,
 			})
 			outcome, err := worker(ctx, stale)
 			if string(outcome) != `{"outcome":"superseded"}` {
@@ -218,10 +242,10 @@ func TestWidgetDisconnectAppearsInManagerInstallations(t *testing.T) {
 
 			send(signature, http.StatusAccepted)
 			job := jobForSequence("2")
-			healthy := oauth.NewDisconnectJobHandler(store, disconnectGateway{account: accountID})
+			healthy := oauth.NewDisconnectJobHandler(store, disconnectGateway{account: accountID, check: widgetCheck})
 			job.Attempts = 4
 			outcome, err = healthy(ctx, job)
-			if string(outcome) != `{"outcome":"access_retained"}` {
+			if string(outcome) != `{"outcome":"access_retained","reason":"active_true"}` {
 				t.Fatalf("unexpected disconnect outcome %s (%v)", outcome, err)
 			}
 			require(t, err)
@@ -235,7 +259,7 @@ func TestWidgetDisconnectAppearsInManagerInstallations(t *testing.T) {
 				var checked []string
 				refreshCalls := 0
 				recovered := oauth.NewDisconnectJobHandler(store, disconnectGateway{
-					account: accountID,
+					account: accountID, check: widgetCheck,
 					probe: func(token string) error {
 						checked = append(checked, token)
 						if token == "local-test-access" {
@@ -256,18 +280,18 @@ func TestWidgetDisconnectAppearsInManagerInstallations(t *testing.T) {
 					t.Fatalf("expected one refresh and a probe with its new token, got %d refreshes and %d probes", refreshCalls, len(checked))
 				}
 				stillUnauthorized := oauth.NewDisconnectJobHandler(store, disconnectGateway{
-					account: accountID, probeErr: denied,
+					account: accountID, probeErr: denied, check: widgetCheck,
 					refresh: func() (oauth.Token, error) { return credential(), nil },
 				})
-				_, err = stillUnauthorized(ctx, job)
-				if !errors.Is(err, denied) {
-					t.Fatalf("expected the second account probe to remain inconclusive, got %v", err)
+				outcome, err = stillUnauthorized(ctx, job)
+				if err != nil || string(outcome) != `{"outcome":"review","reason":"widget_active_ambiguous_unauthorized"}` {
+					t.Fatalf("active widget with rejected account probe should stay installed, got %s (%v)", outcome, err)
 				}
 				assertCount(t, ctx, core, 0, `SELECT count(*) FROM platform_lifecycle_ledger WHERE installation_id=$1
 					AND reason='amo_disconnect_confirmed'`, installation.ID)
 
 				inFlight := oauth.NewDisconnectJobHandler(store, disconnectGateway{
-					account: accountID, probeErr: denied,
+					account: accountID, probeErr: denied, check: widgetCheck,
 					refresh: func() (oauth.Token, error) {
 						save()
 						return oauth.Token{}, revoked
@@ -311,29 +335,61 @@ func TestWidgetDisconnectAppearsInManagerInstallations(t *testing.T) {
 				_, err = core.Exec(ctx, `UPDATE installations SET status='reauth_required' WHERE id=$1`, installation.ID)
 				require(t, err)
 				invalid := &amocrm.APIError{Kind: amocrm.ErrorValidation, StatusCode: http.StatusBadRequest}
-				pending := oauth.NewDisconnectJobHandler(store, disconnectGateway{account: accountID, refreshErr: invalid})
-				if _, err = pending(ctx, job); err == nil {
-					t.Fatal("generic refresh failure was treated as a successful verification")
+				pending := oauth.NewDisconnectJobHandler(store, disconnectGateway{account: accountID, refreshErr: invalid, check: widgetCheck})
+				outcome, err = pending(ctx, job)
+				if err != nil || string(outcome) != `{"outcome":"review","reason":"widget_active_ambiguous_response"}` {
+					t.Fatalf("generic refresh failure was treated as a successful verification: %s (%v)", outcome, err)
 				}
 				invalid.InvalidRefreshToken = true
-				worker = oauth.NewDisconnectJobHandler(store, disconnectGateway{account: accountID, refreshErr: invalid})
+				invalid.Category = amocrm.OAuthCategoryInvalidGrant
+				worker = oauth.NewDisconnectJobHandler(store, disconnectGateway{account: accountID, refreshErr: invalid, check: widgetCheck})
 			}
 
+			widgetState = amocrm.WidgetCheck{State: amocrm.WidgetStateInactive, Reason: "active_false"}
+			diagnostic, err := worker(ctx, job)
+			require(t, err)
+			if string(diagnostic) != `{"outcome":"review","reason":"active_false"}` {
+				t.Fatalf("unapproved closing decision: %s", diagnostic)
+			}
+			assertCount(t, ctx, core, 0, `SELECT count(*) FROM installations WHERE id=$1 AND status='uninstalled'`, installation.ID)
+			// Exercise the separate domain transition using a confirmed fixture.
+			// The production diagnostic worker must not invoke this operation.
+			confirmedFixture := func(ctx context.Context, job jobs.Job) ([]byte, error) {
+				var version int64
+				err := core.QueryRow(ctx, `SELECT token_version FROM oauth_credentials WHERE installation_id=$1`, installation.ID).Scan(&version)
+				if err != nil {
+					return nil, err
+				}
+				sequence, err := strconv.ParseInt(*job.ResourceID, 10, 64)
+				if err != nil {
+					return nil, err
+				}
+				_, err = corelifecycle.NewStore(core).ConfirmDisconnectAt(ctx, installation.ID, corelifecycle.DisconnectConfirmation{
+					Sequence: sequence, Generation: 1, TokenVersion: version, Evidence: job.ID, ReceivedAt: job.CreatedAt, HookReason: "integration_uninstalled"})
+				if err != nil {
+					return nil, err
+				}
+				return worker(ctx, job)
+			}
 			if code == "rkrs_dynamic_fields" {
 				// Failure to write history must roll back the whole removal.
 				_, err = core.Exec(ctx, `ALTER TABLE audit_log ADD CONSTRAINT test_reject_disconnect
 					CHECK(action <> 'installation.uninstall') NOT VALID`)
 				require(t, err)
-				_, failed := worker(ctx, job)
+				_, failed := confirmedFixture(ctx, job)
 				_, err = core.Exec(ctx, `ALTER TABLE audit_log DROP CONSTRAINT test_reject_disconnect`)
 				require(t, err)
 				if failed == nil {
 					t.Fatal("removal committed without audit")
 				}
-				assertCount(t, ctx, core, 1, `SELECT count(*) FROM installations WHERE id=$1 AND status='active'`, installation.ID)
+				assertCount(t, ctx, core, 1, `SELECT count(*) FROM installations WHERE id=$1 AND status='reauth_required'`, installation.ID)
 				assertCount(t, ctx, core, 0, `SELECT count(*) FROM platform_lifecycle_ledger WHERE evidence_id=$1`, job.ID)
 			}
-			outcome, err = worker(ctx, job)
+			receivedAt := time.Now().UTC().Add(-2 * time.Minute).Truncate(time.Microsecond)
+			_, err = core.Exec(ctx, `UPDATE jobs SET created_at=$2 WHERE id=$1`, job.ID, receivedAt)
+			require(t, err)
+			job.CreatedAt = receivedAt
+			outcome, err = confirmedFixture(ctx, job)
 			if string(outcome) != `{"outcome":"confirmed"}` {
 				t.Fatalf("unexpected disconnect outcome %s (%v)", outcome, err)
 			}
@@ -343,14 +399,32 @@ func TestWidgetDisconnectAppearsInManagerInstallations(t *testing.T) {
 			if !bytes.Equal(replayed, outcome) {
 				t.Fatalf("replay changed outcome: %s", replayed)
 			}
+			var removalEventSequence int64
+			require(t, core.QueryRow(ctx, `SELECT max(sequence) FROM platform_lifecycle_ledger
+				WHERE installation_id=$1`, installation.ID).Scan(&removalEventSequence))
+			removalSequence = removalEventSequence
 			send(signature, http.StatusAccepted)
+			for seq := int64(1); seq <= removalSequence; seq++ {
+				deliver(seq)
+			}
 			deliver(removalSequence)
-			deliver(removalSequence)
-			var removedAt time.Time
-			require(t, owner.QueryRow(ctx, `SELECT closed_at FROM platform_manager.installation_directory
-				WHERE installation_id=$1 AND lifecycle='removed'`, installation.ID).Scan(&removedAt))
-			if !removedAt.Equal(job.CreatedAt) {
-				t.Fatalf("removal time %s differs from notification time %s", removedAt, job.CreatedAt)
+			var removedAt, receivedStored time.Time
+			var checkID uuid.UUID
+			require(t, owner.QueryRow(ctx, `SELECT closed_at,disconnect_received_at,disconnect_check_id
+				FROM platform_lifecycle.episodes WHERE installation_id=$1 AND generation=1`, installation.ID).Scan(&removedAt, &receivedStored, &checkID))
+			if !removedAt.After(job.CreatedAt) {
+				t.Fatalf("confirmation time %s was not separated from receipt time %s", removedAt, job.CreatedAt)
+			}
+			if !receivedStored.Equal(job.CreatedAt) || checkID != job.ID {
+				t.Fatalf("stored disconnect receipt/check = %s/%s, want %s/%s", receivedStored, checkID, job.CreatedAt, job.ID)
+			}
+			var historyReceived time.Time
+			var historyCheck uuid.UUID
+			require(t, owner.QueryRow(ctx, `SELECT received_at,check_id FROM platform_lifecycle.history
+				WHERE event_id=(SELECT event_id FROM platform_lifecycle.inbox WHERE installation_id=$1 AND sequence=$2)`,
+				installation.ID, removalSequence).Scan(&historyReceived, &historyCheck))
+			if !historyReceived.Equal(job.CreatedAt) || historyCheck != job.ID {
+				t.Fatalf("Platform history lost receipt/check: %s/%s", historyReceived, historyCheck)
 			}
 			audit("installation.uninstall", 1)
 			audit("disconnect.already_closed", 1)
@@ -369,6 +443,7 @@ func TestWidgetDisconnectAppearsInManagerInstallations(t *testing.T) {
 			if _, err := provider.Token(ctx, installation.ID); err == nil {
 				t.Fatal("closed installation still issued a token")
 			}
+			widgetState = amocrm.WidgetCheck{State: amocrm.WidgetStateActive, Version: "1.0.0", Reason: "active_true"}
 			reinstalled := save()
 			if reinstalled.ID != installation.ID {
 				t.Fatal("installation identity changed")

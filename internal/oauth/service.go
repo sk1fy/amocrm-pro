@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sk1fy/amocrm-pro/internal/integration/amocrm"
+	wire "github.com/sk1fy/amocrm-pro/internal/platformlifecycle"
 )
 
 // amoCRM authorization codes live 20 minutes; a claimed code is remembered as long.
@@ -105,7 +106,12 @@ func (s *Service) Callback(ctx context.Context, rawState, code, referer string) 
 	if err != nil {
 		return InstallationResult{}, withCallbackOutcome(err, callbackConsumed)
 	}
-	result, err := s.exchangeAndSave(ctx, state.Integration, accountURL.Host, code, secret, state.Reauthorization)
+	// State consumption alone does not prevent exchange of the same code
+	// with a different valid state after an uncertain provider response.
+	if err := s.store.ClaimInstallCode(ctx, state.Integration.ID, code, installCodeTTL); err != nil {
+		return InstallationResult{}, withCallbackOutcome(err, callbackConsumed)
+	}
+	result, err := s.exchangeAndSave(ctx, state.Integration, accountURL.Host, code, secret, state.Reauthorization, wire.OAuthSourceState)
 	if err == nil && (state.Reauthorization.installation != uuid.Nil || supportsPrivateInstall(state.Integration.Code)) {
 		accountURL.Path = "/amo-market/"
 		accountURL.Fragment = state.Integration.Code
@@ -175,7 +181,11 @@ func (s *Service) installCallback(ctx context.Context, rawClientID, code, refere
 	if err := s.store.ClaimInstallCode(ctx, integration.ID, code, installCodeTTL); err != nil {
 		return InstallationResult{}, err
 	}
-	result, err := s.exchangeAndSave(ctx, integration, accountURL.Host, code, clientSecret, reauthorizationScope{})
+	source := wire.OAuthSourceFromWidget
+	if private {
+		source = wire.OAuthSourcePrivate
+	}
+	result, err := s.exchangeAndSave(ctx, integration, accountURL.Host, code, clientSecret, reauthorizationScope{}, source)
 	if err == nil && private {
 		accountURL.Path = "/amo-market/"
 		accountURL.Fragment = integration.Code
@@ -196,7 +206,7 @@ func (s *Service) decryptSecret(integration Integration) ([]byte, error) {
 	return clientSecret, nil
 }
 
-func (s *Service) exchangeAndSave(ctx context.Context, integration Integration, accountDomain, code string, clientSecret []byte, scope reauthorizationScope) (InstallationResult, error) {
+func (s *Service) exchangeAndSave(ctx context.Context, integration Integration, accountDomain, code string, clientSecret []byte, scope reauthorizationScope, source string) (InstallationResult, error) {
 	requestContext, cancel := context.WithTimeout(ctx, s.requestTTL)
 	token, err := s.gateway.ExchangeCode(
 		requestContext,
@@ -206,24 +216,29 @@ func (s *Service) exchangeAndSave(ctx context.Context, integration Integration, 
 		integration.RedirectURI,
 		code,
 	)
-	if err == nil {
-		var account Account
-		// The budget identity comes from the verified state or claimed install
-		// code, not callback parameters. This keeps the OAuth port compatible.
-		accountContext := context.WithValue(requestContext, accountBudgetContextKey{}, integration.ID)
-		account, err = s.gateway.GetAccount(accountContext, accountDomain, token.AccessToken)
-		if err == nil {
-			if account.ID <= 0 {
-				err = errors.New("amoCRM returned invalid account id")
-			} else {
-				result, saveErr := s.store.saveInstallation(ctx, integration, account, accountDomain, token, scope)
-				cancel()
-				return result, saveErr
-			}
-		}
+	if err != nil {
+		cancel()
+		return InstallationResult{}, callbackStageError{stage: "exchange", cause: err}
 	}
+	var account Account
+	// The budget identity comes from the verified state or claimed install
+	// code, not callback parameters. This keeps the OAuth port compatible.
+	accountContext := context.WithValue(requestContext, accountBudgetContextKey{}, integration.ID)
+	account, err = s.gateway.GetAccount(accountContext, accountDomain, token.AccessToken)
+	if err != nil {
+		cancel()
+		return InstallationResult{}, callbackStageError{stage: "account", cause: err}
+	}
+	if account.ID <= 0 {
+		cancel()
+		return InstallationResult{}, callbackStageError{stage: "account", cause: errors.New("amoCRM returned invalid account id")}
+	}
+	result, saveErr := s.store.saveInstallation(ctx, integration, account, accountDomain, token, scope, source)
 	cancel()
-	return InstallationResult{}, err
+	if saveErr != nil {
+		return InstallationResult{}, callbackStageError{stage: "save", cause: saveErr}
+	}
+	return result, nil
 }
 
 func validateReturnURL(raw string) error {

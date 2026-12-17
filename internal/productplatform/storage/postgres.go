@@ -60,7 +60,7 @@ func Open(ctx context.Context, dsn string, role Role, maxConns int32) (*pgxpool.
 
 func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
 	var ready bool
-	err := pool.QueryRow(ctx, `SELECT ready AND has_table_privilege('platform_access.subscription_terms','SELECT') FROM platform_access.runtime_probe`).Scan(&ready)
+	err := pool.QueryRow(ctx, `SELECT ready AND has_table_privilege('platform_access.subscription_terms','SELECT') AND has_table_privilege('platform_access.free_widget_access','SELECT') FROM platform_access.runtime_probe`).Scan(&ready)
 	if err != nil || !ready {
 		return errors.New("access database is unavailable")
 	}
@@ -106,6 +106,8 @@ func CheckManager(ctx context.Context, pool *pgxpool.Pool) error {
 		CROSS JOIN platform_manager.product_access active
 		CROSS JOIN platform_manager.account_subscriptions subscription
 		CROSS JOIN platform_manager.business_events event
+		CROSS JOIN platform_manager.lifecycle_business_events diagnostic_event
+		CROSS JOIN platform_manager.renewal_actors renewal_actor
 		CROSS JOIN platform_manager.feed_snapshots snapshot
 		CROSS JOIN platform_manager.feed_snapshot_items item
         CROSS JOIN platform_company.source_control company_control
@@ -144,6 +146,9 @@ func CheckManager(ctx context.Context, pool *pgxpool.Pool) error {
            AND has_column_privilege('platform_manager.account_refresh_slots','attempted_at','UPDATE')
            AND has_column_privilege('platform_manager.account_refresh_slots','payment_required_at','UPDATE')
            AND has_table_privilege('platform_manager.account_tariff_fields','SELECT')
+           AND has_table_privilege('platform_manager.observed_account_identities','SELECT')
+           AND has_column_privilege('platform_manager.account_domains','source','UPDATE')
+           AND has_column_privilege('platform_manager.account_domains','observed_at','UPDATE')
            AND has_column_privilege('platform_manager.account_tariff_fields','trial_or_blocked_at','UPDATE')
            AND has_column_privilege('platform_manager.account_tariff_fields','value_changed_at','UPDATE')
            AND has_column_privilege('platform_jobs.jobs','max_attempts','UPDATE')
@@ -172,7 +177,17 @@ func CheckManager(ctx context.Context, pool *pgxpool.Pool) error {
            AND has_column_privilege('platform_company.product_workflow_heads','version','UPDATE')
            AND has_function_privilege('platform_company.register_source(bigint,text)','EXECUTE')
            AND has_function_privilege('platform_company.enqueue_refresh(uuid,bigint,text,uuid,text)','EXECUTE')
-           AND has_table_privilege('platform_manager.business_events','SELECT')
+           AND has_table_privilege('platform_lifecycle.diagnostics','SELECT')
+           AND has_table_privilege('platform_lifecycle.diagnostics','INSERT')
+           AND has_table_privilege('platform_lifecycle.current_disconnect','SELECT')
+           AND has_table_privilege('platform_manager.free_widget_access','SELECT')
+           AND has_table_privilege('platform_manager.lifecycle_business_events','SELECT')
+           AND has_table_privilege('platform_lifecycle.widget_usage_events','SELECT')
+           AND has_table_privilege('platform_lifecycle.widget_usage_events','INSERT')
+           AND has_table_privilege('platform_manager.sales_offers','SELECT')
+           AND has_table_privilege('platform_manager.sales_offers','INSERT')
+           AND has_table_privilege('platform_manager.sales_offers','UPDATE')
+		   AND has_table_privilege('platform_manager.business_events','SELECT')
 		   AND has_table_privilege('platform_manager.feed_snapshots','SELECT')
 		   AND has_table_privilege('platform_manager.feed_snapshots','INSERT')
 		   AND has_table_privilege('platform_manager.feed_snapshots','DELETE')

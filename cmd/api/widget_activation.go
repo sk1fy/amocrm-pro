@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 	"github.com/sk1fy/amocrm-pro/internal/corelifecycle"
 	"github.com/sk1fy/amocrm-pro/internal/integration/amocrm"
 	"github.com/sk1fy/amocrm-pro/internal/platformaccess"
@@ -28,12 +30,27 @@ func requiresActivationName(product string) bool {
 	}
 }
 
-func registerWidgetActivation(router chi.Router, store *corelifecycle.Store, crm *amocrm.Client, client *corelifecycle.ActivationClient,
+type activationApplier interface {
+	Apply(context.Context, wire.ActivationRequest) (wire.ActivationResult, error)
+}
+
+type activationProfileSource interface {
+	WidgetActivationProfile(context.Context, uuid.UUID, int64, bool) (amocrm.ActivationProfile, error)
+}
+
+type activationResponse struct {
+	Activated bool                      `json:"activated"`
+	Episode   string                    `json:"episode"`
+	Profile   *amocrm.ActivationProfile `json:"profile,omitempty"`
+}
+
+func registerWidgetActivation(router chi.Router, store *corelifecycle.Store, crm activationProfileSource, client activationApplier,
 	protect func(bool, http.Handler) http.Handler, cors func(http.Handler) http.Handler,
 ) {
 	handler := protect(true, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		fail := func(status int, code string) { platformaccess.WriteError(w, r.Context(), status, code, 0) }
+		temporary := func(code string) { platformaccess.WriteError(w, r.Context(), http.StatusServiceUnavailable, code, 2) }
 		var input struct {
 			Episode string `json:"episode"`
 			Promo   string `json:"promo_code"`
@@ -70,6 +87,8 @@ func registerWidgetActivation(router chi.Router, store *corelifecycle.Store, crm
 		// Older packages omit the episode. New forms echo the scope of their GET
 		// so consent cannot cross a reinstall or a concurrent OAuth callback.
 		episode := fmt.Sprintf("%s.%d.%d", scope.Installation, scope.Generation, scope.AuthorizationSequence)
+		managed := scope.Product == "rkrs_compact_fields" || scope.Product == "rkrs_client_avatar" || scope.Product == "rkrs_dynamic_fields"
+		changedScope := managed && (scope.Generation != 1 || scope.AuthorizationSequence != 1)
 		if input.Episode != "" && input.Episode != episode {
 			fail(http.StatusConflict, "activation_changed")
 			return
@@ -86,37 +105,73 @@ func registerWidgetActivation(router chi.Router, store *corelifecycle.Store, crm
 			Installation: scope.Installation, Integration: scope.Integration, Account: principal.AccountID,
 			Generation: scope.Generation, AuthorizationSequence: scope.AuthorizationSequence,
 		}}
-		result, err := client.Apply(r.Context(), request)
-		if errors.Is(err, corelifecycle.ErrActivationUnavailable) {
-			fail(http.StatusNotFound, "activation_unavailable")
-			return
-		}
-		if err != nil {
-			fail(http.StatusServiceUnavailable, "unavailable")
-			return
-		}
-		confirmed := func() {
-			if err := store.ConfirmActivation(r.Context(), principal.InstallationID, scope.Generation); err != nil {
-				fail(http.StatusServiceUnavailable, "unavailable")
+		// A legacy POST carries no form identifier. After a scope change,
+		// require a successful read by the same employee in this revision.
+		if changedScope && r.Method == http.MethodPost && input.Episode == "" {
+			seen, readErr := store.HasActivationRead(r.Context(), request.Scope, principal.UserID)
+			if readErr != nil {
+				temporary("unavailable")
 				return
 			}
-			platformaccess.WriteJSON(w, http.StatusOK, result)
+			if !seen {
+				fail(http.StatusConflict, "activation_changed")
+				return
+			}
 		}
-		if result.Activated && input.Promo == "" {
-			confirmed()
+		result, err := client.Apply(r.Context(), request)
+		if errors.Is(err, corelifecycle.ErrWidgetBlocked) {
+			fail(http.StatusForbidden, "permission_denied")
 			return
 		}
-		profile, err := crm.WidgetActivationProfile(r.Context(), principal.InstallationID, principal.UserID, !formName)
+		if errors.Is(err, corelifecycle.ErrActivationUnavailable) {
+			if r.Method == http.MethodPost && input.Episode != "" {
+				fail(http.StatusConflict, "activation_changed")
+				return
+			}
+			// The local scope was valid, but Platform may still be applying it.
+			temporary("activation_unavailable")
+			return
+		}
 		if err != nil {
-			fail(http.StatusServiceUnavailable, "activation_profile_unavailable")
+			temporary("unavailable")
+			return
+		}
+		confirmed := func(activated bool, profile *amocrm.ActivationProfile) {
+			if err := store.ConfirmActivation(r.Context(), principal.InstallationID, scope.Generation, scope.AuthorizationSequence); err != nil {
+				if errors.Is(err, corelifecycle.ErrActivationUnavailable) {
+					fail(http.StatusConflict, "activation_changed")
+					return
+				}
+				temporary("unavailable")
+				return
+			}
+			platformaccess.WriteJSON(w, http.StatusOK, activationResponse{Activated: activated, Episode: episode, Profile: profile})
+		}
+		if result.Activated && (r.Method == http.MethodGet || (!managed && input.Promo == "")) {
+			confirmed(true, nil)
+			return
+		}
+		var profile amocrm.ActivationProfile
+		if !result.Activated || !formName {
+			profile, err = crm.WidgetActivationProfile(r.Context(), principal.InstallationID, principal.UserID, !formName)
+		}
+		if err != nil {
+			temporary("activation_profile_unavailable")
 			return
 		}
 		if r.Method == http.MethodGet {
-			platformaccess.WriteJSON(w, http.StatusOK, struct {
-				Activated bool                     `json:"activated"`
-				Episode   string                   `json:"episode"`
-				Profile   amocrm.ActivationProfile `json:"profile"`
-			}{Profile: profile, Episode: episode})
+			if changedScope {
+				err = store.RememberActivationRead(r.Context(), request.Scope, principal.UserID)
+				if errors.Is(err, corelifecycle.ErrActivationUnavailable) {
+					fail(http.StatusConflict, "activation_changed")
+					return
+				}
+				if err != nil {
+					temporary("unavailable")
+					return
+				}
+			}
+			platformaccess.WriteJSON(w, http.StatusOK, activationResponse{Activated: false, Episode: episode, Profile: &profile})
 			return
 		}
 		if formName {
@@ -124,16 +179,28 @@ func registerWidgetActivation(router chi.Router, store *corelifecycle.Store, crm
 		}
 		request.Contact = &wire.ActivationContact{UserID: principal.UserID, Name: profile.Name, Role: profile.Role, Email: profile.Email,
 			Phone: input.Phone, Consent: input.Consent, Promo: input.Promo}
-		result, err = client.Apply(r.Context(), request)
+		err = store.WithCurrentAuthorization(r.Context(), request.Scope, func(ctx context.Context) error {
+			var applyErr error
+			result, applyErr = client.Apply(ctx, request)
+			return applyErr
+		})
+		if errors.Is(err, corelifecycle.ErrWidgetBlocked) {
+			fail(http.StatusForbidden, "permission_denied")
+			return
+		}
 		if errors.Is(err, corelifecycle.ErrInvalidPromo) {
 			fail(http.StatusUnprocessableEntity, "invalid_promo_code")
 			return
 		}
-		if err != nil || !result.Activated {
-			fail(http.StatusServiceUnavailable, "unavailable")
+		if errors.Is(err, corelifecycle.ErrActivationUnavailable) {
+			fail(http.StatusConflict, "activation_changed")
 			return
 		}
-		confirmed()
+		if err != nil || !result.Activated {
+			temporary("unavailable")
+			return
+		}
+		confirmed(true, nil)
 	}))
 	router.Method(http.MethodGet, widgetActivationPath, handler)
 	router.Method(http.MethodPost, widgetActivationPath, handler)

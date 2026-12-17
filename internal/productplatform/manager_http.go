@@ -24,11 +24,13 @@ import (
 )
 
 type ManagerOptions struct {
-	cursorKey          []byte
-	zone               *time.Location
-	RequireKnownTariff bool
-	AmoMarket          *AmoMarketConfig
-	CorePublicOrigin   string
+	cursorKey             []byte
+	zone                  *time.Location
+	RequireKnownTariff    bool
+	AmoMarket             *AmoMarketConfig
+	CorePublicOrigin      string
+	WidgetActiveDays      int
+	WidgetObservationDays int
 }
 
 func ParseManagerOptions(key, zone string) (*ManagerOptions, error) {
@@ -46,7 +48,7 @@ func ParseManagerOptions(key, zone string) (*ManagerOptions, error) {
 	if err != nil || zone == "Local" {
 		return nil, errors.New("PLATFORM_MANAGER_TIME_ZONE must be an IANA time zone")
 	}
-	return &ManagerOptions{cursorKey: secret, zone: loc}, nil
+	return &ManagerOptions{cursorKey: secret, zone: loc, WidgetActiveDays: 2, WidgetObservationDays: 14}, nil
 }
 
 func ManagerHandler(pool *pgxpool.Pool, options *ManagerOptions, accountGateway bool, observers ...*AccountObserver) http.Handler {
@@ -168,7 +170,7 @@ func (m managerHTTP) writeInstallations(w http.ResponseWriter, r *http.Request, 
 		cursor := m.options.cursor(next, env.Actor, filters.hash())
 		page.Next = &cursor
 	}
-	writeLifecycleJSON(w, http.StatusOK, page)
+	writeManagerInstallations(w, r, env, page)
 }
 
 func (m managerHTTP) retryDeal(w http.ResponseWriter, r *http.Request, env managerEnvelope) {
@@ -230,7 +232,7 @@ func (m managerHTTP) review(w http.ResponseWriter, r *http.Request, env managerE
 		writeManagerStoreError(w, env.RequestID, err)
 		return
 	}
-	writeManagerOutcome(w, outcome)
+	writeManagerLifecycleOutcome(w, r, env, outcome)
 }
 
 func (m managerHTTP) receipt(w http.ResponseWriter, r *http.Request, env managerEnvelope) {
@@ -394,13 +396,17 @@ func managerBase64(raw string) ([]byte, error) {
 }
 
 func parseInstallationFilters(raw string, zone *time.Location) (installationFilters, string, error) {
-	filters := installationFilters{Limit: 25, Zone: zone.String()}
+	filters := installationFilters{Limit: 25, Zone: zone.String(), Sort: "-installed_at"}
 	var cursor string
 	if len(raw) > 4096 {
 		return filters, "", errManagerInput
 	}
 	query, err := url.ParseQuery(raw)
 	if err != nil {
+		return filters, "", errManagerInput
+	}
+	if (query.Get("state") == "reinstalled" && query.Has("kind") && query.Get("kind") != "reinstall") ||
+		(query.Get("state") == "reauth_required" && query.Has("authorization") && query.Get("authorization") != "reauth_required") {
 		return filters, "", errManagerInput
 	}
 	for key, entries := range query {
@@ -429,20 +435,42 @@ func parseInstallationFilters(raw string, zone *time.Location) (installationFilt
 		case "q":
 			filters.Q = strings.ToLower(strings.TrimSpace(value))
 		case "review":
-			if value != "reviewed" && value != "unreviewed" {
+			if value != "all" && value != "reviewed" && value != "unreviewed" {
 				return filters, "", errManagerInput
 			}
-			filters.Review = value
+			if value != "all" {
+				filters.Review = value
+			}
 		case "kind":
 			if value != "install" && value != "reinstall" {
 				return filters, "", errManagerInput
 			}
 			filters.Kind = value
 		case "state":
-			if value != "current" && value != "removed" {
+			switch value {
+			case "current", "installed":
+				filters.Lifecycle = "current"
+			case "removed":
+				filters.Lifecycle = "removed"
+			case "all":
+				filters.Lifecycle = ""
+			case "reinstalled":
+				if filters.Kind != "" && filters.Kind != "reinstall" {
+					return filters, "", errManagerInput
+				}
+				filters.Kind = "reinstall"
+			case "reauth_required":
+				filters.Authorization = "reauth_required"
+			default:
 				return filters, "", errManagerInput
 			}
-			filters.Lifecycle = value
+		case "authorization":
+			switch value {
+			case "authorized", "reauth_required", "disabled", "unknown":
+				filters.Authorization = value
+			default:
+				return filters, "", errManagerInput
+			}
 		case "last_lifecycle_event":
 			switch wire.Kind(value) {
 			case wire.Installed, wire.Reinstalled, wire.Reauthorized, wire.Uninstalled:
@@ -484,10 +512,13 @@ func parseInstallationFilters(raw string, zone *time.Location) (installationFilt
 				filters.To, filters.before = value, &before
 			}
 		case "sort":
-			if value != "installed_at" && value != "-installed_at" {
+			switch value {
+			case "installed_at", "-installed_at", "last_connected_at", "-last_connected_at":
+				filters.Sort = value
+				filters.Ascending = value[0] != '-'
+			default:
 				return filters, "", errManagerInput
 			}
-			filters.Ascending = value == "installed_at"
 		default:
 			return filters, "", errManagerInput
 		}

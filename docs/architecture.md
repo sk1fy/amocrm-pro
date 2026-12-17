@@ -93,6 +93,11 @@ this.$authorizedAjax()
 Claims bind a request to `client_uuid`, `account_id`, `user_id`, issuer and
 audience. Tenant identity never comes from the action JSON body.
 
+The [widget admission decision](adr/0077-widget-rate-limits.md) sets local
+per-process defaults of 15 requests/s per installation and 150 per integration.
+See the [capacity runbook](runbooks/widget-capacity.md#configuration) for
+burst limits and environment overrides.
+
 The middleware accepts amoCRM's primary `X-Auth-Token` contract and retains
 `Authorization: Bearer` for non-browser compatibility. Supplying both headers
 fails closed before verification or replay consumption. Tenant-bound CORS
@@ -156,8 +161,8 @@ process-local quota scope, bounded metrics and reproducible capacity evidence.
 ## Known incomplete areas
 
 - real installed-private-widget browser E2E evidence;
-- OAuth ingress rate limiting;
-- complete webhook rotate/unregister and uninstall/revocation lifecycle;
+- complete webhook rotate/unregister and acceptance of automatic widget closure
+  after a signed disconnect signal, tracked in [ADR-0076](adr/0076-widget-lifecycle.md);
 - widget settings endpoint and stable JSON errors;
 - production Grafana/Alertmanager, target-server backup/restore, live widget
   pilot and KMS; local SLO/dashboard/alert artifacts and synthetic multi-owner

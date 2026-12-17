@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -136,6 +137,67 @@ func TestInstalledWidgetVersionsMatchActiveOAuthClientsAcrossPages(t *testing.T)
 	got, err := client.InstalledWidgetVersions(t.Context(), installation, map[string]string{wanted: "first", disabled: "second"})
 	if err != nil || calls != 2 || len(got) != 1 || got["first"] != "1.12.4" {
 		t.Fatalf("calls=%d, versions=%v, err=%v", calls, got, err)
+	}
+}
+
+func TestInstalledWidgetVersionsHandlesNumericVersionsAndNullableFieldsAcrossPages(t *testing.T) {
+	installation := uuid.New()
+	wanted := uuid.NewString()
+	large := "123456789012345678901234567890"
+	firstRows := make([]string, 0, 250)
+	for i := 0; i < 250; i++ {
+		if i == 0 {
+			firstRows = append(firstRows, `{"client_uuid":null,"version":null,"is_active_in_account":null}`)
+		} else {
+			firstRows = append(firstRows, fmt.Sprintf(`{"client_uuid":"other-%d","version":%d,"is_active_in_account":false}`, i, i))
+		}
+	}
+	secondRows := make([]string, 0, 248)
+	for i := 0; i < 248; i++ {
+		if i == 0 {
+			secondRows = append(secondRows, fmt.Sprintf(`{"client_uuid":%q,"version":%s,"is_active_in_account":true}`, wanted, large))
+		} else {
+			secondRows = append(secondRows, fmt.Sprintf(`{"client_uuid":"tail-%d","version":null,"is_active_in_account":null}`, i))
+		}
+	}
+	calls := 0
+	client := observationTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.URL.Path != "/api/v4/widgets" || r.URL.Query().Get("limit") != "250" {
+			t.Errorf("unexpected request %s", r.URL.RequestURI())
+		}
+		if r.URL.Query().Get("page") == "1" {
+			_, _ = fmt.Fprintf(w, `{"_page":1,"_links":{"next":{"href":"https://ignored.example.test"}},"_embedded":{"widgets":[%s]}}`, strings.Join(firstRows, ","))
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"_page":2,"_links":{"prev":{"href":"https://ignored.example.test"}},"_embedded":{"widgets":[%s]}}`, strings.Join(secondRows, ","))
+	})
+	got, err := client.InstalledWidgetVersions(t.Context(), installation, map[string]string{wanted: "first"})
+	if err != nil || calls != 2 || len(got) != 1 || got["first"] != large {
+		t.Fatalf("calls=%d versions=%v err=%v", calls, got, err)
+	}
+}
+
+func TestInstalledWidgetVersionsRequiresCompleteConsistentDirectory(t *testing.T) {
+	wanted := uuid.NewString()
+	for name, second := range map[string]string{
+		"missing widgets":     `{}`,
+		"conflicting status":  fmt.Sprintf(`{"_embedded":{"widgets":[{"client_uuid":%q,"is_active_in_account":false}]}}`, wanted),
+		"conflicting version": fmt.Sprintf(`{"_embedded":{"widgets":[{"client_uuid":%q,"is_active_in_account":true,"version":3}]}}`, wanted),
+	} {
+		t.Run(name, func(t *testing.T) {
+			client := observationTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Get("page") == "1" {
+					_, _ = fmt.Fprintf(w, `{"_links":{"next":{"href":"https://ignored.example.test"}},"_embedded":{"widgets":[{"client_uuid":%q,"is_active_in_account":true,"version":2}]}}`, wanted)
+					return
+				}
+				_, _ = fmt.Fprint(w, second)
+			})
+			got, err := client.InstalledWidgetVersions(t.Context(), uuid.New(), map[string]string{wanted: "first"})
+			if !errors.Is(err, ErrIncompleteResponse) || len(got) != 0 {
+				t.Fatalf("unverified widget version: %+v, err=%v", got, err)
+			}
+		})
 	}
 }
 

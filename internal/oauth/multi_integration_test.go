@@ -35,7 +35,11 @@ func TestOAuthIsolatesIntegrationsInSameAccount(t *testing.T) {
 				if input.ClientID != clientID {
 					continue
 				}
-				if domain != "shared.amocrm.ru" || secret != input.ClientSecret || redirect != input.RedirectURI || code != input.Code {
+				wantCode := input.Code
+				if exchanges == 3 {
+					wantCode += "-reauth"
+				}
+				if domain != "shared.amocrm.ru" || secret != input.ClientSecret || redirect != input.RedirectURI || code != wantCode {
 					t.Fatalf("OAuth state selected incorrect credentials or redirect for %s", input.Code)
 				}
 				return Token{AccessToken: "access-" + input.Code, RefreshToken: "refresh-" + input.Code, ExpiresIn: 3600}, nil
@@ -129,10 +133,10 @@ func TestOAuthIsolatesIntegrationsInSameAccount(t *testing.T) {
 	if _, err := service.Start(ctx, inputs[0].Code, "/widget"); !errors.Is(err, ErrIntegrationNotFound) {
 		t.Fatalf("disabled integration start error = %v", err)
 	}
-	if _, err := service.Callback(ctx, states[0], inputs[0].Code, "https://shared.amocrm.ru"); !errors.Is(err, ErrInvalidState) {
+	if _, err := service.Callback(ctx, states[0], inputs[0].Code+"-reauth", "https://shared.amocrm.ru"); !errors.Is(err, ErrInvalidState) {
 		t.Fatalf("disabled integration callback error = %v", err)
 	}
-	result, err := service.Callback(ctx, states[1], inputs[1].Code, "https://shared.amocrm.ru")
+	result, err := service.Callback(ctx, states[1], inputs[1].Code+"-reauth", "https://shared.amocrm.ru")
 	if err != nil {
 		t.Fatal(err)
 	}

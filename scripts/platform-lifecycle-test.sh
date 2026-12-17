@@ -52,9 +52,9 @@ wait_db "$platform" platform_owner amocrm_platform
         DATABASE_URL="$TEST_DATABASE_URL" MIGRATIONS_DIR=/src/migrations go run ./cmd/migrate up
         DATABASE_URL="$PLATFORM_TEST_OWNER_DSN" MIGRATION_TARGET=platform MIGRATIONS_DIR=/src/migrations-platform go run ./cmd/migrate up
         go run ./cmd/service-certs --platform "$PLATFORM_TEST_CERTS_DIR"
-        go test -race -count=1 -v ./internal/corelifecycle
+        go test -p 1 -race -count=1 -v ./internal/corelifecycle ./internal/widgetusage
         go test -race -count=1 -v -run "^TestPlatformAccountGatewayAcrossCoreAndProvider$" ./cmd/worker
-        go test -race -count=1 -v -run "^Test(PlatformLifecycleAcrossOwners|WidgetDisconnectAppearsInManagerInstallations|CatalogInstallationBeforeActivation)$" ./internal/productplatform
+        go test -race -count=1 -v -run "^Test(PlatformLifecycleAcrossOwners|WidgetLifecyclePlatformIntakeKeepsReceiptAndReinstallHistory|WidgetDisconnectAppearsInManagerInstallations|FreeWidgetProfileReinstallStatusAndUsageRegression|FreeWidgetProfilePolicy|WidgetLicenseFieldsAndOAuthIdentity|AmoLicenseTrialUsesProviderTimeAndIndependentPaymentEvidence|WidgetReinstallIntervalsKeepSingleEpisodeAndDealWithControlledTime|CatalogInstallationBeforeActivation)$" ./internal/productplatform
         go build -race -o /tmp/platform-access-test ./cmd/platform
-        PLATFORM_TEST_BINARY=/tmp/platform-access-test go test -race -count=1 -v -run "^TestPlatformAccessAcrossOwners$" ./cmd/api
+        PLATFORM_TEST_BINARY=/tmp/platform-access-test go test -race -count=1 -v -run "^Test(PlatformAccessAcrossOwners|WidgetActivationEpisodeRetryAndLostResponse|WidgetAccountLicenseIntake)$" ./cmd/api
     '

@@ -30,6 +30,7 @@ func (m managerHTTP) events(w http.ResponseWriter, r *http.Request, env managerE
 		writeManagerError(w, http.StatusBadRequest, "validation_failed", env.RequestID, 0)
 		return
 	}
+	f.includeRenewalActor = managerLifecycleEnabled(r, env)
 	var after accountSeek
 	hash := f.hash()
 	if raw != "" {

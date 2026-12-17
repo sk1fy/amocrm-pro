@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sk1fy/amocrm-pro/internal/corelifecycle"
 	"github.com/sk1fy/amocrm-pro/internal/integration/amocrm"
+	wire "github.com/sk1fy/amocrm-pro/internal/platformlifecycle"
 	"github.com/sk1fy/amocrm-pro/internal/services"
 )
 
@@ -388,10 +390,10 @@ func (s *Store) SaveInstallation(
 	accountDomain string,
 	token Token,
 ) (InstallationResult, error) {
-	return s.saveInstallation(ctx, integration, account, accountDomain, token, reauthorizationScope{})
+	return s.saveInstallation(ctx, integration, account, accountDomain, token, reauthorizationScope{}, wire.OAuthSourceState)
 }
 
-func (s *Store) saveInstallation(ctx context.Context, integration Integration, account Account, accountDomain string, token Token, scope reauthorizationScope) (InstallationResult, error) {
+func (s *Store) saveInstallation(ctx context.Context, integration Integration, account Account, accountDomain string, token Token, scope reauthorizationScope, source string) (InstallationResult, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return InstallationResult{}, fmt.Errorf("begin save installation: %w", err)
@@ -459,12 +461,26 @@ func (s *Store) saveInstallation(ctx context.Context, integration Integration, a
 		return InstallationResult{}, fmt.Errorf("upsert installation: %w", err)
 	}
 
+	// The callback host alone is not an identity observation. Require the
+	// subdomain returned by the authenticated account lookup to agree.
+	var verifiedDomain string
+	if label, _, _ := strings.Cut(accountDomain, "."); wire.ValidOAuthAccountDomain(accountDomain) &&
+		strings.EqualFold(label, account.Subdomain) {
+		verifiedDomain = accountDomain
+	}
 	evidence := uuid.New()
 	rotateWebhook, err := corelifecycle.NewStore(s.pool).RecordOAuth(ctx, tx, corelifecycle.Installation{
 		ID: installationID, Integration: integration.ID, Account: account.ID, InstalledBy: account.CurrentUserID,
+		OAuthSource: source, AccountDomain: verifiedDomain,
 	}, installationID == candidateID, evidence)
 	if err != nil {
 		return InstallationResult{}, fmt.Errorf("record Platform OAuth lifecycle: %w", err)
+	}
+	var lifecycleEventID *string
+	var eventID uuid.UUID
+	if err := tx.QueryRow(ctx, `SELECT event_id FROM platform_lifecycle_ledger WHERE installation_id=$1 AND evidence_id=$2`, installationID, evidence).Scan(&eventID); err == nil {
+		text := eventID.String()
+		lifecycleEventID = &text
 	}
 	if rotateWebhook || len(existingWebhookHash) == 0 || len(existingWebhookCiphertext) == 0 || existingWebhookKeyVersion == nil {
 		plainWebhookKey := make([]byte, 32)
@@ -513,6 +529,13 @@ func (s *Store) saveInstallation(ctx context.Context, integration Integration, a
 			key_version = EXCLUDED.key_version,
 			lease_token = NULL,
 			lease_until = NULL,
+			refresh_retry_after = NULL,
+			refresh_uncertain = false,
+			last_failure_operation = NULL,
+			last_failure_category = NULL,
+			last_failure_status = NULL,
+			last_failure_token_version = NULL,
+			last_failure_at = NULL,
 			refreshed_at = now(), updated_at = now()`,
 		installationID, accessCiphertext, refreshCiphertext, expiresAt, keyVersion,
 	); err != nil {
@@ -532,7 +555,10 @@ func (s *Store) saveInstallation(ctx context.Context, integration Integration, a
 	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO audit_log (installation_id, actor_type, action, object_type, object_id, metadata)
-		VALUES ($1, 'oauth', 'installation.authorized', 'installation', $2, jsonb_build_object('evidence_ref',$3::text))`, installationID, installationID.String(), evidence.String()); err != nil {
+		VALUES ($1, 'oauth', 'installation.authorized', 'installation', $2,
+			jsonb_strip_nulls(jsonb_build_object('evidence_ref',$3::text,'oauth_source',NULLIF($4,''),
+				'account_id',$5::text,'event_id',$6::text)))`,
+		installationID, installationID.String(), evidence.String(), source, strconv.FormatInt(account.ID, 10), lifecycleEventID); err != nil {
 		return InstallationResult{}, fmt.Errorf("audit installation authorization: %w", err)
 	}
 

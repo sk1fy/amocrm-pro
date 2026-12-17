@@ -38,6 +38,11 @@ type Installation struct {
 	Account           int64
 	Status            string
 	IntegrationStatus string
+	OAuthSource       string
+	AccountDomain     string
+	HookReason        string
+	ReceivedAt        *time.Time
+	CheckID           uuid.UUID
 }
 
 func EffectiveAuthorization(integration, installation string) wire.Authorization {
@@ -215,6 +220,19 @@ func (s *Store) appendAt(ctx context.Context, tx pgx.Tx, i Installation, c curso
 		Installation: i.ID, ID: uuid.New(), Kind: kind, OccurredAt: occurred.UTC(),
 		Generation: c.generation, Sequence: c.sequence, Authorization: auth,
 		Evidence: wire.Evidence{Source: source, ID: evidence},
+	}
+	if kind == wire.Installed || kind == wire.Reauthorized || kind == wire.Reinstalled {
+		event.OAuthSource = i.OAuthSource
+		event.AccountDomain = i.AccountDomain
+	}
+	if kind == wire.Uninstalled {
+		event.ReceivedAt = i.ReceivedAt
+		checkID := evidence
+		if i.CheckID != uuid.Nil {
+			checkID = i.CheckID
+		}
+		event.CheckID = &checkID
+		event.HookReason = i.HookReason
 	}
 	if (kind == wire.Installed || kind == wire.Reinstalled) && i.InstalledBy > 0 {
 		event.InstalledBy = strconv.FormatInt(i.InstalledBy, 10)

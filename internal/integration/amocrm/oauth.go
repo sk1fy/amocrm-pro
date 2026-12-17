@@ -92,12 +92,12 @@ func (c *OAuthClient) GetAccount(ctx context.Context, accountDomain, accessToken
 
 	response, err := c.httpClient.Do(request)
 	if err != nil {
-		return Account{}, fmt.Errorf("get amoCRM account: %w", err)
+		return Account{}, &OAuthTransportError{Operation: "account", Err: err}
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, maxOAuthResponseBody))
-		return Account{}, classifyResponse(response.StatusCode, response.Header, time.Now())
+		body, _ := io.ReadAll(io.LimitReader(response.Body, maxOAuthResponseBody))
+		return Account{}, oauthResponseError(response.StatusCode, response.Header, body, "account", time.Now())
 	}
 
 	var account Account
@@ -129,22 +129,20 @@ func (c *OAuthClient) requestToken(ctx context.Context, accountDomain string, pa
 
 	response, err := c.httpClient.Do(request)
 	if err != nil {
-		return OAuthToken{}, fmt.Errorf("request amoCRM OAuth token: %w", err)
+		operation := "exchange"
+		if payload["grant_type"] == "refresh_token" {
+			operation = "refresh"
+		}
+		return OAuthToken{}, &OAuthTransportError{Operation: operation, Err: err}
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		apiErr := classifyResponse(response.StatusCode, response.Header, time.Now())
-		if payload["grant_type"] == "refresh_token" && (apiErr.Kind == ErrorValidation || apiErr.Kind == ErrorUnauthorized) {
-			var problem struct {
-				Code string `json:"error"`
-			}
-			if decodeLimitedJSON(response.Body, maxOAuthResponseBody, &problem) == nil {
-				apiErr.InvalidRefreshToken = problem.Code == "invalid_grant"
-			}
-		} else {
-			_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, maxOAuthResponseBody))
+		operation := "exchange"
+		if payload["grant_type"] == "refresh_token" {
+			operation = "refresh"
 		}
-		return OAuthToken{}, apiErr
+		body, _ := io.ReadAll(io.LimitReader(response.Body, maxOAuthResponseBody))
+		return OAuthToken{}, oauthResponseError(response.StatusCode, response.Header, body, operation, time.Now())
 	}
 
 	var token OAuthToken
@@ -174,4 +172,44 @@ func decodeLimitedJSON(body io.Reader, limit int64, target any) error {
 		return errors.New("response contains multiple JSON values")
 	}
 	return nil
+}
+
+func oauthResponseError(status int, header http.Header, body []byte, operation string, now time.Time) *APIError {
+	apiErr := classifyResponse(status, header, now)
+	apiErr.Operation = operation
+	switch {
+	case status == http.StatusTooManyRequests:
+		apiErr.Category = OAuthCategoryRateLimited
+	case status >= 500 || status == http.StatusRequestTimeout || status == http.StatusConflict:
+		apiErr.Category = OAuthCategoryTemporary
+	case status == http.StatusForbidden:
+		apiErr.Category = OAuthCategoryForbidden
+	case status == http.StatusUnauthorized || status == http.StatusBadRequest || status == http.StatusUnprocessableEntity:
+		apiErr.Category = OAuthCategoryAmbiguousResponse
+		if status == http.StatusUnauthorized {
+			apiErr.Category = OAuthCategoryAmbiguousUnauthorized
+		}
+		var problem struct {
+			Code string `json:"error"`
+		}
+		if decodeLimitedJSON(bytes.NewReader(body), maxOAuthResponseBody, &problem) == nil {
+			switch problem.Code {
+			case OAuthCategoryInvalidGrant:
+				apiErr.Category = OAuthCategoryInvalidGrant
+				if operation == "refresh" {
+					apiErr.InvalidRefreshToken = true
+				}
+			case OAuthCategoryInvalidClient:
+				apiErr.Category = OAuthCategoryInvalidClient
+			case OAuthCategoryInvalidRequest:
+				apiErr.Category = OAuthCategoryInvalidRequest
+			}
+		}
+	default:
+		apiErr.Category = string(apiErr.Kind)
+	}
+	if apiErr.Category == "" {
+		apiErr.Category = OAuthCategoryAmbiguousResponse
+	}
+	return apiErr
 }

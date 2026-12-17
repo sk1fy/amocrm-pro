@@ -36,9 +36,45 @@ func (s *Store) DisconnectRecorded(ctx context.Context, id, evidence uuid.UUID) 
 	return recorded, err
 }
 
+type DisconnectConfirmation struct {
+	Sequence     int64
+	Generation   int64
+	TokenVersion int64
+	Evidence     uuid.UUID
+	ReceivedAt   time.Time
+	ConfirmedAt  time.Time
+	HookReason   string
+	Basis        string
+	Reason       string
+	Operator     string
+}
+
 // ConfirmDisconnect closes the same installation in Core and Platform's
 // lifecycle ledger, only if the credential denied by amoCRM is still current.
+// The signature does not carry a timestamp: receivedAt is the signed hook
+// receipt time while the confirmation time is recorded separately.
 func (s *Store) ConfirmDisconnect(ctx context.Context, id uuid.UUID, sequence, tokenVersion int64, evidence uuid.UUID, receivedAt time.Time) (bool, error) {
+	return s.ConfirmDisconnectAt(ctx, id, DisconnectConfirmation{
+		Sequence: sequence, TokenVersion: tokenVersion, Evidence: evidence,
+		ReceivedAt: receivedAt, ConfirmedAt: time.Now().UTC(),
+	})
+}
+
+// ConfirmDisconnectAt is the deterministic form used by workers and tests.
+func (s *Store) ConfirmDisconnectAt(ctx context.Context, id uuid.UUID, input DisconnectConfirmation) (bool, error) {
+	sequence, tokenVersion, evidence := input.Sequence, input.TokenVersion, input.Evidence
+	receivedAt := input.ReceivedAt
+	confirmedAt := input.ConfirmedAt
+	if confirmedAt.IsZero() {
+		confirmedAt = time.Now().UTC()
+	}
+	if receivedAt.IsZero() || confirmedAt.Before(receivedAt) {
+		return false, errors.New("disconnect confirmation predates its receipt")
+	}
+	if input.HookReason == "" {
+		input.HookReason = wire.HookReasonMissing
+	}
+	input.ReceivedAt, input.ConfirmedAt = receivedAt, confirmedAt
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return false, err
@@ -52,38 +88,69 @@ func (s *Store) ConfirmDisconnect(ctx context.Context, id uuid.UUID, sequence, t
 	if err != nil {
 		return false, err
 	}
+	return s.confirmDisconnectTx(ctx, tx, i, input, sequence, tokenVersion, evidence)
+}
+
+func (s *Store) confirmDisconnectTx(ctx context.Context, tx pgx.Tx, i Installation, input DisconnectConfirmation,
+	sequence, tokenVersion int64, evidence uuid.UUID) (bool, error) {
+	if i.Status == "uninstalled" {
+		return false, nil
+	}
 	var superseded bool
-	if err = tx.QueryRow(ctx, disconnectSupersededSQL, id, sequence).Scan(&superseded); err != nil || superseded {
+	if err := tx.QueryRow(ctx, disconnectSupersededSQL, i.ID, sequence).Scan(&superseded); err != nil || superseded {
 		return false, err
 	}
 	var currentVersion int64
 	var leaseHeld bool
-	err = tx.QueryRow(ctx, `SELECT token_version,lease_token IS NOT NULL AND lease_until>now()
-		FROM oauth_credentials WHERE installation_id=$1 FOR UPDATE`, id).Scan(&currentVersion, &leaseHeld)
+	err := tx.QueryRow(ctx, `SELECT token_version,lease_token IS NOT NULL AND lease_until>now()
+		FROM oauth_credentials WHERE installation_id=$1 FOR UPDATE`, i.ID).Scan(&currentVersion, &leaseHeld)
 	if err != nil {
 		return false, err
 	}
 	if currentVersion != tokenVersion || leaseHeld {
 		return false, errors.New("OAuth credential changed during disconnect verification")
 	}
-	c, err := readCursor(ctx, tx, id)
+	c, err := readCursor(ctx, tx, i.ID)
 	if err != nil {
 		return false, err
 	}
+	if c.closed {
+		return false, nil
+	}
+	if input.Generation > 0 && c.generation != input.Generation {
+		return false, nil
+	}
+	if sequence < 1 || sequence > c.sequence {
+		return false, errors.New("disconnect signal sequence is outside the current cursor")
+	}
 	if _, err = tx.Exec(ctx, `UPDATE installations SET status='uninstalled',
 		webhook_status='disabled',webhook_key_hash=NULL,webhook_key_ciphertext=NULL,
-		webhook_key_key_version=NULL,webhook_last_error=NULL WHERE id=$1`, id); err != nil {
+		webhook_key_key_version=NULL,webhook_last_error=NULL WHERE id=$1`, i.ID); err != nil {
 		return false, err
 	}
 	c.closed = true
-	if err = s.appendAt(ctx, tx, i, c, wire.Uninstalled, "", "core_uninstall", evidence, "amo_disconnect_confirmed", receivedAt); err != nil {
+	i.ReceivedAt = &input.ReceivedAt
+	i.CheckID = evidence
+	i.HookReason = input.HookReason
+	if err = s.appendAt(ctx, tx, i, c, wire.Uninstalled, "", "core_uninstall", evidence, "amo_disconnect_confirmed", input.ConfirmedAt); err != nil {
 		return false, err
+	}
+	actorType := "worker"
+	var actorID any
+	if input.Operator != "" {
+		actorType = "operator"
+		actorID = input.Operator
 	}
 	// The audit entry and lifecycle event must survive a worker crash together.
 	if _, err = tx.Exec(ctx, `INSERT INTO audit_log
-		(installation_id,actor_type,action,object_type,object_id,metadata)
-		VALUES($1,'worker','installation.uninstall','installation',$1::uuid::text,
-			jsonb_build_object('check_id',$2::uuid,'received_at',$3::timestamptz))`, id, evidence, receivedAt); err != nil {
+		(installation_id,actor_type,actor_id,action,object_type,object_id,metadata)
+		VALUES($1,$2,$3,'installation.uninstall','installation',$1::uuid::text,
+			jsonb_strip_nulls(jsonb_build_object('check_id',$4::uuid,'received_at',$5::timestamptz,
+				'confirmed_at',$6::timestamptz,'sequence',$7::bigint,
+				'hook_reason',NULLIF($8,''),'token_version',$9::bigint,
+				'basis',NULLIF($10,''),'reason',NULLIF($11,''))))`,
+		i.ID, actorType, actorID, evidence, input.ReceivedAt, input.ConfirmedAt, sequence,
+		input.HookReason, tokenVersion, input.Basis, input.Reason); err != nil {
 		return false, err
 	}
 	err = tx.Commit(ctx)

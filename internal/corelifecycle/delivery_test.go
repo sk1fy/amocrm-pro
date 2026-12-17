@@ -1,7 +1,9 @@
 package corelifecycle
 
 import (
+	"io"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,6 +27,19 @@ func TestDeliveryRetryAfter(t *testing.T) {
 		failure := jobs.Classify(deliveryResponseError(response, now), 1)
 		if !failure.Retryable || failure.RetryAfter != test.delay {
 			t.Fatalf("Retry-After %q yielded %+v", test.value, failure)
+		}
+	}
+}
+
+func TestDeliveryRouteRollback(t *testing.T) {
+	for _, resource := range []string{"platform_lifecycle_diagnostic", "platform_usage", "platform_lifecycle"} {
+		for _, body := range []string{"404 page not found", `{"error":{"code":"scope_unmapped"}}`} {
+			response := &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader(body))}
+			got := jobs.Classify(deliveryRouteError(response, time.Now(), resource), 1)
+			want := resource != "platform_lifecycle" && strings.HasPrefix(body, "404")
+			if got.Retryable != want {
+				t.Fatalf("%s %s: %+v", resource, body, got)
+			}
 		}
 	}
 }

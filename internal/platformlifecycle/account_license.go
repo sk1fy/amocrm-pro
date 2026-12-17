@@ -16,31 +16,34 @@ import (
 const (
 	AccountLicensePath         = "/internal/platform/v1/installations/account-license"
 	MaxAccountLicenseHintsBody = 1024
-	maxAccountLicenseTrialEnd  = 253402300799 // 9999-12-31T23:59:59Z
+	maxAccountLicenseDate      = 253402300799 // 9999-12-31T23:59:59Z
 )
 
 var errInvalidAccountLicenseHints = errors.New("invalid account license hints")
 
 type AccountLicenseHints struct {
-	TariffID *int64  `json:"tariff_id,omitempty"`
-	PayType  *string `json:"pay_type,omitempty"`
-	TrialEnd *int64  `json:"trial_end,omitempty"`
+	TariffID   *int64  `json:"tariff_id,omitempty"`
+	TariffName *string `json:"tariffName,omitempty"`
+	PayType    *string `json:"pay_type,omitempty"`
+	TrialEnd   *int64  `json:"trial_end,omitempty"`
+	PaidTill   *int64  `json:"paid_till,omitempty"`
 }
 
 func (h AccountLicenseHints) Validate() error {
-	if h.TariffID == nil && h.PayType == nil && h.TrialEnd == nil ||
+	if h == (AccountLicenseHints{}) ||
 		h.TariffID != nil && (*h.TariffID <= 0 || *h.TariffID > MaxPosition) ||
-		h.TrialEnd != nil && (*h.TrialEnd <= 0 || *h.TrialEnd > maxAccountLicenseTrialEnd) {
+		h.TrialEnd != nil && (*h.TrialEnd <= 0 || *h.TrialEnd > maxAccountLicenseDate) ||
+		h.PaidTill != nil && (*h.PaidTill <= 0 || *h.PaidTill > maxAccountLicenseDate) ||
+		h.PayType != nil && !validLicenseText(*h.PayType, 64) ||
+		h.TariffName != nil && !validLicenseText(*h.TariffName, 512) {
 		return errInvalidAccountLicenseHints
 	}
-	if h.PayType != nil {
-		payType := *h.PayType
-		if payType == "" || len(payType) > 64 || strings.TrimSpace(payType) != payType ||
-			!utf8.ValidString(payType) || strings.ContainsFunc(payType, unicode.IsControl) {
-			return errInvalidAccountLicenseHints
-		}
-	}
 	return nil
+}
+
+func validLicenseText(value string, limit int) bool {
+	return value != "" && len(value) <= limit && strings.TrimSpace(value) == value &&
+		utf8.ValidString(value) && !strings.ContainsFunc(value, unicode.IsControl)
 }
 
 // UnmarshalJSON requires exactly the named hints and rejects duplicate and null fields.
@@ -55,9 +58,11 @@ func (h *AccountLicenseHints) UnmarshalJSON(raw []byte) error {
 	}
 	var decoded AccountLicenseHints
 	fields := map[string]any{
-		"tariff_id": &decoded.TariffID,
-		"pay_type":  &decoded.PayType,
-		"trial_end": &decoded.TrialEnd,
+		"tariff_id":  &decoded.TariffID,
+		"tariffName": &decoded.TariffName,
+		"pay_type":   &decoded.PayType,
+		"trial_end":  &decoded.TrialEnd,
+		"paid_till":  &decoded.PaidTill,
 	}
 	for decoder.More() {
 		key, err := decoder.Token()

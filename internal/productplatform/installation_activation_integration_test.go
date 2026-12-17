@@ -180,10 +180,14 @@ func TestInstallationActivationAndUncertainDeal(t *testing.T) {
 	if !state.Activated {
 		t.Fatal("activation was not recorded")
 	}
+	_, err = lifecycle.storeActivation(ctx, wire.ActivationRequest{Scope: scope, Contact: &contact})
+	mustManager(t, err)
 	second := contact
 	second.UserID, second.Phone = 11, "+79000000000"
 	_, err = lifecycle.storeActivation(ctx, wire.ActivationRequest{Scope: scope, Contact: &second})
-	mustManager(t, err)
+	if !errors.Is(err, errActivationConflict) {
+		t.Fatalf("conflicting contact accepted: %v", err)
+	}
 	found, _, err := store.list(ctx, managerActor{Subject: subject}, installationFilters{Limit: 25, Q: "8 (900) 123-45-67"}, installationSeek{})
 	mustManager(t, err)
 	if len(found.Items) != 1 || found.Items[0].Contact == nil || found.Items[0].Contact.UserID != "10" || found.Items[0].Contact.Phone != phone ||

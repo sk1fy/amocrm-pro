@@ -31,5 +31,7 @@
 - [Выпустить и восстановить Platform V1](platform-v1-release.md).
 - [Запустить Platform V1](platform-v1.md).
 
+- [Проверка и восстановление доставки событий виджетов](widget-lifecycle.md).
+
 Runbooks must use sanitized examples and must not contain credentials,
 production payloads or environment-specific recovery secrets.
