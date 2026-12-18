@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sk1fy/amocrm-pro/internal/corelifecycle"
 	"github.com/sk1fy/amocrm-pro/internal/integration/amocrm"
 	"github.com/sk1fy/amocrm-pro/internal/jobs"
 	wire "github.com/sk1fy/amocrm-pro/internal/platformlifecycle"
@@ -149,6 +150,98 @@ func TestDisconnectVerificationUsesAllowedAccountSourceAndRejectsOAuthAlone(t *t
 			t.Fatal(err)
 		}
 		return result
+	}
+
+	for _, tc := range []struct {
+		name                                               string
+		reason                                             string
+		fallback, stand, flag, replay, reauthorize, expect bool
+		rotation                                           string
+	}{
+		{name: "fresh independent inactive row", reason: "active_false", fallback: true, expect: true},
+		{name: "verified same check rotation", reason: "active_false", fallback: true, expect: true, rotation: "current"},
+		{name: "rotation from another request", reason: "active_false", fallback: true, rotation: "other"},
+		{name: "production absent row", reason: "widget_row_absent", fallback: true},
+		{name: "stand without flag", stand: true},
+		{name: "stand live", stand: true, flag: true, expect: true},
+		{name: "stand absent row", stand: true, flag: true, fallback: true, reason: "widget_row_absent", expect: true},
+		{name: "stand incomplete list", stand: true, flag: true, fallback: true, reason: "active_field_missing"},
+		{name: "stand wrong pair", flag: true},
+		{name: "stand replay", stand: true, replay: true, expect: true},
+		{name: "stand replay after new authorization", stand: true, replay: true, reauthorize: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const account = int64(8199)
+			const flag = "CORE_TEST_SINGLE_INSTALLATION_DISCONNECT_CONFIRM"
+			const origin = "https://test-admin.rkrs.ru"
+			t.Setenv("PUBLIC_BASE_URL", origin)
+			t.Setenv(flag, "true")
+			_, err := corelifecycle.TestDisconnectEnabled()
+			if err != nil && (tc.flag || tc.replay) {
+				t.Skip("test stand build only")
+			}
+			t.Setenv(flag, strconv.FormatBool(tc.flag))
+			ctx := context.Background()
+			pool, store, integration, id := setup(t, account, tc.fallback)
+			if tc.stand {
+				if _, err = pool.Exec(ctx, `UPDATE integrations SET redirect_uri=$1 WHERE id=$2`, origin+"/oauth/amocrm/callback", integration.ID); err != nil {
+					t.Fatal(err)
+				}
+				if _, err = pool.Exec(ctx, `UPDATE installations SET account_domain='amotehrkrs.amocrm.ru' WHERE id=$1`, id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			job, _ := enqueue(t, store, integration, account, wire.HookReasonIntegrationUninstalled)
+			gateway := &disconnectTestGateway{account: account, check: func(string, string) (amocrm.WidgetCheck, error) {
+				state := amocrm.WidgetStateUnknown
+				if tc.reason == "active_false" {
+					state = amocrm.WidgetStateInactive
+				}
+				return amocrm.WidgetCheck{State: state, Reason: tc.reason}, nil
+			}}
+			if tc.rotation != "" {
+				gateway.refresh = func() (Token, error) {
+					return Token{AccessToken: "fresh-access", RefreshToken: "fresh-refresh", ExpiresIn: 3600}, nil
+				}
+				if tc.rotation == "other" {
+					if _, err = NewTokenProvider(pool, store.cipher, gateway).Token(ctx, id); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			result := runJob(t, pool, NewDisconnectJobHandler(store, gateway), job)
+			var outcome disconnectOutcome
+			if err = json.Unmarshal(result, &outcome); err != nil {
+				t.Fatal(err)
+			}
+			if (outcome.Outcome == DisconnectOutcomeConfirmed) != (tc.expect && !tc.replay) {
+				t.Fatalf("unexpected outcome %s", result)
+			}
+			lifecycle := corelifecycle.NewStore(pool)
+			if tc.replay {
+				if tc.reauthorize {
+					if _, err = store.SaveInstallation(ctx, integration, Account{ID: account}, "amotehrkrs.amocrm.ru", Token{AccessToken: "fresh", RefreshToken: "new", ExpiresIn: 3600}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if yes, err := lifecycle.RetryTestDisconnect(ctx, id, job.ID, true); err != nil || yes {
+					t.Fatalf("flag off confirmed=%t error=%v", yes, err)
+				}
+				t.Setenv(flag, "true")
+				for _, apply := range []bool{false, true} {
+					if yes, err := lifecycle.RetryTestDisconnect(ctx, id, job.ID, apply); err != nil || yes != tc.expect {
+						t.Fatalf("apply=%t confirmed=%t error=%v", apply, yes, err)
+					}
+				}
+				if yes, err := lifecycle.RetryTestDisconnect(ctx, id, job.ID, true); err != nil || yes {
+					t.Fatalf("repeated apply=%t error=%v", yes, err)
+				}
+			}
+			recorded, err := lifecycle.DisconnectRecorded(ctx, id, job.ID)
+			if err != nil || recorded != tc.expect {
+				t.Fatalf("recorded=%v, error=%v", recorded, err)
+			}
+		})
 	}
 
 	t.Run("explicit false does not close on last admin revocation", func(t *testing.T) {

@@ -289,7 +289,7 @@ func NewDisconnectJobHandler(store *Store, gateway OAuthGateway, budget ...*amoc
 		if usingCachedAccess {
 			access, authErr = tokens.decryptAccess(observed)
 		} else {
-			access, authErr = tokens.refreshIfVersion(ctx, id, observed.TokenVersion, false)
+			access, authErr = tokens.refreshForCheck(ctx, id, observed.TokenVersion, false, job.ID)
 		}
 		version := observed.TokenVersion
 		if authErr == nil {
@@ -297,7 +297,7 @@ func NewDisconnectJobHandler(store *Store, gateway OAuthGateway, budget ...*amoc
 			var api *amocrm.APIError
 			if usingCachedAccess && errors.As(authErr, &api) && api.Kind == amocrm.ErrorUnauthorized {
 				version = access.TokenVersion
-				access, authErr = tokens.RefreshIfCurrent(ctx, access)
+				access, authErr = tokens.refreshForCheck(ctx, id, access.TokenVersion, true, job.ID)
 				if authErr == nil {
 					authErr = probe(access)
 				}
@@ -327,21 +327,38 @@ func NewDisconnectJobHandler(store *Store, gateway OAuthGateway, budget ...*amoc
 		}
 
 		check := amocrm.WidgetCheck{State: amocrm.WidgetStateUnknown, Reason: "verification_unavailable"}
+		var observedWidget corelifecycle.WidgetObservation
 		if verifier != nil {
-			check = verifyDisconnectWidget(ctx, store, tokens, verifier, id, accountID, integrationClientID, budget...)
+			check, observedWidget = verifyDisconnectWidget(ctx, store, tokens, verifier, id, accountID, integrationClientID, budget...)
 		}
 		if stale, err := lifecycle.DisconnectSuperseded(ctx, id, signal.Sequence); err != nil {
 			return nil, err
 		} else if stale {
 			return priorOutcome()
 		}
-		// The independent list is diagnostic only. Even an explicit false
-		// must not enable a new automatic closing policy in this release.
+
 		if check.RetryAfter > 0 && job.Attempts < 3 {
 			return nil, jobs.Retryable("disconnect_widget_rate_limited", check.RetryAfter, errors.New("widget list unavailable"))
 		}
 		if authFailure != nil && authFailure.DefinitiveClientRejection() {
 			return json.Marshal(disconnectOutcome{Outcome: DisconnectOutcomeReview, Reason: "invalid_client"})
+		}
+		// A hook cannot authorize a closure alone. Only a verified list
+		// result or a narrowly scoped test stand exception may confirm it.
+		explicitInactive := check.State == amocrm.WidgetStateInactive && check.Reason == "active_false"
+		deniedRefresh := authFailure != nil && authFailure.Operation == "refresh" && (authFailure.DefinitiveGrantRejection() ||
+			authFailure.Category == amocrm.OAuthCategoryAmbiguousUnauthorized && authFailure.StatusCode == http.StatusUnauthorized)
+		unknown := check.State == amocrm.WidgetStateUnknown && (check.Reason == "no_verification_source" || check.Reason == "widget_row_absent")
+		if signal.HookReason == wire.HookReasonIntegrationUninstalled && (explicitInactive || unknown && deniedRefresh) {
+			observedWidget.Reason = check.Reason
+			observedWidget.TargetVersion = version
+			confirmed, err := lifecycle.ConfirmWidgetCheck(ctx, job, observedWidget)
+			if err != nil {
+				return nil, err
+			}
+			if confirmed {
+				return json.Marshal(disconnectOutcome{Outcome: DisconnectOutcomeConfirmed})
+			}
 		}
 		switch check.State {
 		case amocrm.WidgetStateInactive:
@@ -448,7 +465,7 @@ func widgetReasonCategory(reason string) string {
 // Independent verification never refreshes the source credential or changes
 // the rights of another integration. Expired or blocked sources are skipped.
 func verifyDisconnectWidget(ctx context.Context, store *Store, tokens *TokenProvider, verifier WidgetVerifier,
-	installationID uuid.UUID, accountID int64, clientUUID string, budget ...*amocrm.Client) amocrm.WidgetCheck {
+	installationID uuid.UUID, accountID int64, clientUUID string, budget ...*amocrm.Client) (amocrm.WidgetCheck, corelifecycle.WidgetObservation) {
 	try := func(access amocrm.AccessToken) (amocrm.WidgetCheck, error) {
 		if access.AccountID != accountID || access.Value == "" {
 			return amocrm.WidgetCheck{State: amocrm.WidgetStateUnknown, Reason: "account_mismatch"}, nil
@@ -459,48 +476,51 @@ func verifyDisconnectWidget(ctx context.Context, store *Store, tokens *TokenProv
 		}
 		return verifier.CheckWidget(readCtx, access.AccountDomain, access.Value, clientUUID)
 	}
-	last := amocrm.WidgetCheck{State: amocrm.WidgetStateUnknown, Reason: "no_verification_source"}
+
+	var none, source corelifecycle.WidgetObservation
+	unknown := func(reason string) (amocrm.WidgetCheck, corelifecycle.WidgetObservation) {
+		return amocrm.WidgetCheck{State: amocrm.WidgetStateUnknown, Reason: reason, Category: amocrm.WidgetCategoryIndeterminate}, none
+	}
 	candidates, err := store.disconnectVerificationSources(ctx, installationID, accountID)
 	if err != nil {
-		return amocrm.WidgetCheck{State: amocrm.WidgetStateUnknown, Reason: "verification_source_unavailable", Category: amocrm.WidgetCategoryIndeterminate}
+		return unknown("verification_source_unavailable")
 	}
-	var matched *amocrm.WidgetCheck
+	if len(candidates) == 0 {
+		return unknown("no_verification_source")
+	}
+	var matched amocrm.WidgetCheck
 	for _, candidate := range candidates {
 		if ctx.Err() != nil {
-			return amocrm.WidgetCheck{State: amocrm.WidgetStateUnknown, Reason: "verification_canceled", Category: amocrm.WidgetCategoryIndeterminate}
+			return unknown("verification_canceled")
 		}
 		snapshot, tokenErr := loadCredential(ctx, tokens.pool, candidate, false)
 		if tokenErr != nil || snapshot.AccountID != accountID || !snapshot.ExpiresAt.After(time.Now()) {
-			continue
+			return unknown("verification_credential_unavailable")
 		}
 		access, tokenErr := tokens.decryptAccess(snapshot)
 		if tokenErr != nil {
-			last = amocrm.WidgetCheck{State: amocrm.WidgetStateUnknown, Reason: "verification_credential_unavailable", Category: amocrm.WidgetCategoryIndeterminate}
-			continue
+			return unknown("verification_credential_unavailable")
 		}
 		check, checkErr := try(access)
 		if checkErr != nil {
-			last = safeWidgetCheck(check, checkErr)
+			failure := safeWidgetCheck(check, checkErr)
 			var api *amocrm.APIError
 			if errors.As(checkErr, &api) && api.Kind == amocrm.ErrorRateLimited {
-				last.RetryAfter = max(time.Second, api.RetryAfter)
-				last.Reason = "widget_rate_limited"
-				return last
+				failure.RetryAfter = max(time.Second, api.RetryAfter)
+				failure.Reason = "widget_rate_limited"
 			}
-			continue
+			return failure, none
 		}
-		if check.State != amocrm.WidgetStateUnknown {
-			if matched != nil && matched.State != check.State {
-				return amocrm.WidgetCheck{State: amocrm.WidgetStateUnknown, Reason: "conflicting_sources", Category: amocrm.WidgetCategoryIndeterminate}
-			}
-			matched = &check
+		if check.State == amocrm.WidgetStateUnknown && check.Reason != "widget_row_absent" {
+			return check, none
 		}
-		last = check
+		if source.Source != uuid.Nil && (matched.State != check.State || matched.Reason != check.Reason) {
+			return unknown("conflicting_sources")
+		}
+		source = corelifecycle.WidgetObservation{Source: candidate, SourceVersion: access.TokenVersion}
+		matched = check
 	}
-	if matched != nil {
-		return *matched
-	}
-	return last
+	return matched, source
 }
 
 func (s *Store) disconnectVerificationSources(ctx context.Context, installationID uuid.UUID, accountID int64) ([]uuid.UUID, error) {

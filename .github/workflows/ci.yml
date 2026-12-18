@@ -96,6 +96,7 @@ jobs:
         target:
           - api
           - worker
+          - worker-stand
           - migrate
           - integrations
           - task-control-runtime-descriptor

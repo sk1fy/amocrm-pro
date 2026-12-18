@@ -64,6 +64,9 @@ func outboundBudget(cfg config.AmoCRMBudget) amocrmclient.LimiterConfig {
 }
 
 func run() error {
+	if _, err := corelifecycle.TestDisconnectEnabled(); err != nil {
+		return err
+	}
 	cfg, err := config.LoadWorker()
 	if err != nil {
 		return err
