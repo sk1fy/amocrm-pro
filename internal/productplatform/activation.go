@@ -133,6 +133,11 @@ func (s *LifecycleStore) storeActivation(ctx context.Context, input wire.Activat
 			result.Activated = true
 			return result, tx.Commit(ctx)
 		}
+		// A valid promo extends the trial. Any rejection rolls back the
+		// contact and grant together, keeping a later activation eligible.
+		if err = grantActivationTrial(ctx, tx, episode); err != nil {
+			return result, err
+		}
 		if c.Promo != "" {
 			if err = redeemPromo(ctx, tx, episode, c.Promo); err != nil {
 				return result, err

@@ -99,5 +99,6 @@ scope belongs in GitHub Issues.
 - [0076. Установки, диагностика и активность виджетов](0076-widget-lifecycle.md).
 - [0077. Лимиты входящих запросов виджетов в Core](0077-widget-rate-limits.md).
 - [0078. Подтверждение отключения виджета](0078-widget-disconnect.md).
+- [0079. Первые 90 суток «Динамических полей»](0079-dynamic-fields-trial.md).
 
 - [ADR: явные артефакты выпуска Platform V1](platform-v1-release-artifacts.md).
