@@ -207,6 +207,15 @@ FROM runtime AS task-control-runtime-descriptor
 COPY --from=component-build --chown=app:app /out/task-control-runtime-descriptor /usr/local/bin/task-control-runtime-descriptor
 ENTRYPOINT ["/usr/local/bin/task-control-runtime-descriptor"]
 
+# Explicit private-stand target. The standard worker has no test-only policy or replay CLI.
+FROM source AS worker-stand-build
+ARG BUILD_REVISION=unknown
+RUN go build -tags rakurs_test_stand -trimpath -ldflags="-s -w -X github.com/sk1fy/amocrm-pro/internal/buildinfo.Revision=${BUILD_REVISION}" -o /out/stand/ ./cmd/worker ./cmd/test-disconnect
+
+FROM worker AS worker-stand
+COPY --from=worker-stand-build --chown=app:app /out/stand/worker /usr/local/bin/amocrm-worker
+COPY --from=worker-stand-build --chown=app:app /out/stand/test-disconnect /usr/local/bin/test-disconnect
+
 FROM test-base AS test
 
 RUN files="$(gofmt -l .)"; \

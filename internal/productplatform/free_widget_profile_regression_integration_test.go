@@ -249,6 +249,39 @@ func TestFreeWidgetProfileReinstallStatusAndUsageRegression(t *testing.T) {
 		}
 	})
 
+	t.Run("paired_review_survives_refresh_denial_only", func(t *testing.T) {
+		f := newFreeProfileRegressionFixture(t, owner, jobs, clear)
+		at := f.now.Add(-time.Hour).UTC()
+		f.record(wire.Installed, 1, at.Add(-time.Minute))
+		check := uuid.New()
+		event := wire.DiagnosticEvent{Version: 1, Account: strconv.FormatInt(f.amoAccount, 10),
+			Installation: f.installation, Integration: f.integration, Generation: 1, AuthorizationSequence: 1,
+			CheckID: &check, ReceivedAt: &at, HookReason: wire.HookReasonIntegrationUninstalled,
+			Evidence: wire.Evidence{Source: "core_disconnect", ID: uuid.New()}}
+		send := func(kind wire.DiagnosticKind, ts time.Time) {
+			t.Helper()
+			event.ID, event.Kind, event.OccurredAt = uuid.New(), kind, ts
+			_, err := f.lifecycle.RecordDiagnostic(ctx, []byte(mustJSONString(t, event)))
+			mustManager(t, err)
+		}
+		f.record(wire.AuthorizationChanged, 1, at.Add(time.Second))
+		// Results and receipts travel independently, including in reverse order.
+		send(wire.DiagnosticDisconnectReview, at.Add(2*time.Second))
+		if f.managerItem().Disconnect.Status != "not_reported" {
+			t.Fatal("unpaired old result carried across a change of authorization")
+		}
+		send(wire.DiagnosticDisconnectReceived, at)
+		row := f.managerItem()
+		if row.Disconnect.Status != "review" || row.Lifecycle != "current" ||
+			row.Disconnect.CheckID == nil || *row.Disconnect.CheckID != check || f.summary().Status != "review" {
+			t.Fatalf("missing review after refresh denial: %+v", row.Disconnect)
+		}
+		f.record(wire.Reauthorized, 1, at.Add(3*time.Second))
+		if f.managerItem().Disconnect.Status != "not_reported" || f.summary().Status == "review" {
+			t.Fatal("review survived a later OAuth grant")
+		}
+	})
+
 	t.Run("late_result_does_not_override_new_authorization", func(t *testing.T) {
 		f := newFreeProfileRegressionFixture(t, owner, jobs, clear)
 		at := f.now.Add(-time.Hour)

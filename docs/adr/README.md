@@ -98,5 +98,6 @@ scope belongs in GitHub Issues.
 - [0075. Администраторы на обоих тарифах](0075-partner-admin-access.md).
 - [0076. Установки, диагностика и активность виджетов](0076-widget-lifecycle.md).
 - [0077. Лимиты входящих запросов виджетов в Core](0077-widget-rate-limits.md).
+- [0078. Подтверждение отключения виджета](0078-widget-disconnect.md).
 
 - [ADR: явные артефакты выпуска Platform V1](platform-v1-release-artifacts.md).

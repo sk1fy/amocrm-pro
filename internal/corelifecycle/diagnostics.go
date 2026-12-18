@@ -81,6 +81,9 @@ func RecordDisconnectResult(ctx context.Context, tx jobs.TxExecutor, installatio
 }
 
 type disconnectSignalPayload struct {
+	Sequence              int64     `json:"sequence"`
+	Generation            int64     `json:"generation"`
+	TokenVersion          int64     `json:"token_version"`
 	AuthorizationSequence int64     `json:"authorization_sequence"`
 	ReceivedAt            time.Time `json:"received_at"`
 	HookReason            string    `json:"hook_reason"`

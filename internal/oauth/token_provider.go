@@ -32,6 +32,7 @@ type TokenProvider struct {
 // local persist has not yet committed. The consumed refresh token must not be
 // sent again; a crash before persist requires reauthorization.
 type pendingRotation struct {
+	disconnectCheck uuid.UUID
 	observedVersion int64
 	leaseToken      uuid.UUID
 	token           Token
@@ -133,6 +134,12 @@ func (p *TokenProvider) refreshIfVersion(
 	observedVersion int64,
 	forced bool,
 ) (amocrm.AccessToken, error) {
+	return p.refreshForCheck(ctx, installationID, observedVersion, forced, uuid.Nil)
+}
+
+// A refresh claimed by another goroutine is never attributed to this check.
+// Pending writes keep the original claimant even after a lease retry.
+func (p *TokenProvider) refreshForCheck(ctx context.Context, installationID uuid.UUID, observedVersion int64, forced bool, checkID uuid.UUID) (amocrm.AccessToken, error) {
 	for {
 		if p.uninstallID != uuid.Nil {
 			if _, err := p.load(ctx, p.pool, installationID, false); err != nil {
@@ -150,7 +157,7 @@ func (p *TokenProvider) refreshIfVersion(
 			if claim == nil {
 				return access, nil
 			}
-			return p.rotateClaimed(ctx, *claim)
+			return p.rotateClaimed(ctx, *claim, checkID)
 		}
 		timer := time.NewTimer(p.pollInterval())
 		select {
@@ -249,7 +256,7 @@ func (p *TokenProvider) captureRefresh(
 	return &refreshClaim{credential: locked, leaseToken: leaseToken}, amocrm.AccessToken{}, false, nil
 }
 
-func (p *TokenProvider) rotateClaimed(ctx context.Context, claim refreshClaim) (amocrm.AccessToken, error) {
+func (p *TokenProvider) rotateClaimed(ctx context.Context, claim refreshClaim, checkID uuid.UUID) (amocrm.AccessToken, error) {
 	installationID := claim.credential.InstallationID
 	observedVersion := claim.credential.TokenVersion
 	if token, ok := p.pendingToken(installationID, observedVersion); ok {
@@ -302,8 +309,9 @@ func (p *TokenProvider) rotateClaimed(ctx context.Context, claim refreshClaim) (
 		return amocrm.AccessToken{}, failure
 	}
 
-	p.rememberPending(installationID, observedVersion, claim.leaseToken, refreshed)
-	return p.persistRotated(ctx, installationID, pendingRotation{observedVersion: observedVersion, leaseToken: claim.leaseToken, token: refreshed})
+	rotation := pendingRotation{observedVersion: observedVersion, leaseToken: claim.leaseToken, token: refreshed, disconnectCheck: checkID}
+	p.rememberPending(installationID, rotation)
+	return p.persistRotated(ctx, installationID, rotation)
 }
 
 func (p *TokenProvider) persistRotated(
@@ -386,6 +394,14 @@ func (p *TokenProvider) finalizeRotated(
 		installationID, accessCiphertext, refreshCiphertext, expiresAt, keyVersion, observedVersion, rotation.leaseToken,
 	); err != nil {
 		return amocrm.AccessToken{}, fmt.Errorf("save refreshed token: %w", err)
+	}
+	if rotation.disconnectCheck != uuid.Nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO audit_log(installation_id,actor_type,action,object_type,object_id,metadata)
+ VALUES($1,'worker','disconnect.refresh_rotated','installation',$1::uuid::text,
+ jsonb_build_object('check_id',$2::uuid,'previous_version',$3::bigint,'token_version',$4::bigint))`,
+			installationID, rotation.disconnectCheck, observedVersion, observedVersion+1); err != nil {
+			return amocrm.AccessToken{}, fmt.Errorf("record disconnect rotation: %w", err)
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return amocrm.AccessToken{}, fmt.Errorf("commit token refresh: %w", err)
@@ -624,16 +640,16 @@ func (p *TokenProvider) pollInterval() time.Duration {
 	return refreshLeasePoll
 }
 
-func (p *TokenProvider) rememberPending(installationID uuid.UUID, observedVersion int64, leaseToken uuid.UUID, token Token) {
+func (p *TokenProvider) rememberPending(installationID uuid.UUID, rotation pendingRotation) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.pending == nil {
 		p.pending = make(map[uuid.UUID]pendingRotation)
 	}
-	if current, ok := p.pending[installationID]; ok && current.observedVersion > observedVersion {
+	if current, ok := p.pending[installationID]; ok && current.observedVersion > rotation.observedVersion {
 		return
 	}
-	p.pending[installationID] = pendingRotation{observedVersion: observedVersion, leaseToken: leaseToken, token: token}
+	p.pending[installationID] = rotation
 }
 
 func (p *TokenProvider) pendingToken(installationID uuid.UUID, observedVersion int64) (pendingRotation, bool) {
