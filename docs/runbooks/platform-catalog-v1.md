@@ -17,6 +17,42 @@ HTTP(S) URL без userinfo. availability описывает состояние 
 Выданные права определяются собственной записью срока и текущей
 авторизацией установки.
 
+## Проверка «Динамических полей»
+
+На отдельной тестовой паре без прежней активации, оплаты и подписки
+проверить карточку `rkrs_dynamic_fields` с подтверждённой политикой
+`top_90d`. До отправки формы установка должна быть видна, а собственный
+срок отсутствовать. Отклонённый промокод оставляет это состояние без
+изменений. После успешной активации без промокода проверить начало
+и длительность срока. Запрос выполняет владелец Platform только для
+чтения с подстановкой ID тестового аккаунта через переменную psql.
+
+```sql
+SELECT e.generation, e.opened_at, c.activated_at, t.granted_at,
+       t.valid_until, t.source, t.entitlement_version,
+       extract(epoch FROM t.valid_until - t.granted_at) AS seconds
+FROM platform_lifecycle.accounts a
+JOIN platform_lifecycle.account_products ap ON ap.account_id = a.id
+JOIN platform_lifecycle.products p ON p.id = ap.product_id
+JOIN platform_lifecycle.episodes e USING (installation_id)
+LEFT JOIN platform_manager.installation_contacts c ON c.episode_id = e.id
+LEFT JOIN platform_lifecycle.terms t
+  ON t.account_id = a.id AND t.product_id = p.id
+WHERE p.code = 'rkrs_dynamic_fields' AND a.amo_account_id = :'account_id'
+ORDER BY e.generation;
+```
+
+Для нового пробного срока ожидаются равенство `granted_at` и первой
+`activated_at`, источник `own_trial` и 7 776 000 секунд. После удаления,
+повторной установки и заполнения формы другим контактом даты срока
+должны остаться прежними. Прежние сроки, начавшиеся при установке,
+не исправлять вручную. Повторить проверку на одноразовых базах через
+`make platform-test` с тестом `TestDynamicTrialStartsAtActivation`.
+
+При откате вернуть прежний образ Platform. Перед повторным выпуском
+проверить пары, активированные во время отката без собственного срока.
+Старая версия умеет выдать пробный срок только в момент первой установки.
+
 ## Подтверждение тарифов
 
 Владелец БД добавляет проверенную версию для конкретного продукта.
@@ -47,7 +83,9 @@ verified_trial_policies и product_trial_revisions. Уже выданные ср
 product/version неизменна после её использования как основания. Выбор
 менеджера использует последнее подтверждение нужного правила для точного
 продукта. FREE выдаёт десять календарных лет UTC с ограничением дня в
-конечном месяце. TOP выдаёт 90 дней. PRO допускает 7 или 14 дней.
+конечном месяце. TOP выдаёт 90 дней. Для «Динамических полей» отсчёт
+начинается с первой успешной активации по [ADR 0079](../adr/0079-dynamic-fields-trial.md).
+PRO допускает 7 или 14 дней.
 Формат каталога FREE — {kind: free, duration_days: null}.
 Отключение — {kind: none, duration_days: null}.
 
