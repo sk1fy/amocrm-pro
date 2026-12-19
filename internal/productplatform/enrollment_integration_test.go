@@ -56,19 +56,35 @@ func verifyEnrollmentMigration(t *testing.T, ctx context.Context, owner *pgxpool
 		}
 		t.Logf("activation v%d: %.3f ms, %d shared hits", version, plan[0].Time, plan[0].Plan.Hits)
 	}
+	// Include an actual free widget in the comparison. The fixture is restored
+	// by the enclosing rollback before the scheduler uses it.
+	_, err = tx.Exec(ctx, `UPDATE platform_lifecycle.products SET code='rkrs_compact_fields'
+	WHERE id=(SELECT product_id FROM platform_lifecycle.account_products WHERE installation_id=$1)`, installation)
+	mustManager(t, err)
 	current := signature()
+	exec(read("../../migrations-platform/000061_widget_access_directory.down.sql"))
 	exec(read("../../migrations-platform/000060_account_memberships.down.sql"))
 	if signature() == current {
 		t.Fatal("down migration did not change account_memberships")
 	}
 	measure(59)
+	exec("CREATE TEMP TABLE previous_access ON COMMIT DROP AS TABLE platform_manager.free_widget_access")
 	args := []any{100, true, []int64{}, true, true}
 	exec("CREATE TEMP TABLE previous_candidates ON COMMIT DROP AS "+read("testdata/enrollment_v59.sql"), args...)
 	exec(read("../../migrations-platform/000060_account_memberships.up.sql"))
 	if signature() != current {
 		t.Fatal("up migration did not restore account_memberships")
 	}
-	measure(60)
+	exec(read("../../migrations-platform/000061_widget_access_directory.up.sql"))
+	measure(61)
+	var accessRows, accessDelta int
+	mustManager(t, tx.QueryRow(ctx, `WITH delta AS (
+	    (TABLE previous_access EXCEPT ALL TABLE platform_manager.free_widget_access)
+	    UNION ALL (TABLE platform_manager.free_widget_access EXCEPT ALL TABLE previous_access))
+	    SELECT (SELECT count(*) FROM previous_access), (SELECT count(*) FROM delta)`).Scan(&accessRows, &accessDelta))
+	if accessRows == 0 || accessDelta != 0 {
+		t.Fatalf("widget access rows=%d, changed decisions=%d", accessRows, accessDelta)
+	}
 	var count, difference int
 	mustManager(t, tx.QueryRow(ctx, `WITH candidates AS MATERIALIZED (`+accountEnrollmentSQL+`),
  delta AS ((TABLE previous_candidates EXCEPT ALL TABLE candidates)
