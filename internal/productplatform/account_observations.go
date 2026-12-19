@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/sk1fy/amocrm-pro/internal/productplatform/amostart"
 	"github.com/sk1fy/amocrm-pro/internal/productplatform/queue"
@@ -32,15 +33,24 @@ const (
 )
 
 type AccountObserver struct {
-	market    *AmoMarketConfig
-	amoStart  *amostart.Client
-	directory platformpb.CoreAccountDirectoryClient
-	pool      *pgxpool.Pool
-	gateway   accountObservationGateway
+	enrollmentDuration prometheus.Histogram
+	market             *AmoMarketConfig
+	amoStart           *amostart.Client
+	directory          platformpb.CoreAccountDirectoryClient
+	pool               *pgxpool.Pool
+	gateway            accountObservationGateway
 }
 
 func NewAccountObserver(pool *pgxpool.Pool, gateway accountObservationGateway) *AccountObserver {
-	return &AccountObserver{pool: pool, gateway: gateway}
+	return &AccountObserver{pool: pool, gateway: gateway, enrollmentDuration: prometheus.NewHistogram(prometheus.HistogramOpts{
+		Name:    "platform_account_enrollment_duration_seconds",
+		Help:    "Duration of each account enrollment pass, including idle and failed passes.",
+		Buckets: []float64{.005, .01, .025, .05, .1, .25, .5, 1, 1.5, 2, 3},
+	})}
+}
+
+func (o *AccountObserver) RegisterMetrics(reg prometheus.Registerer) {
+	reg.MustRegister(o.enrollmentDuration)
 }
 
 func (o *AccountObserver) SetDirectory(client platformpb.CoreAccountDirectoryClient) {
@@ -542,9 +552,18 @@ func (o *AccountObserver) Enroll(ctx context.Context) {
 		}
 		queryCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		err := o.enroll(queryCtx, scanAmoStart)
+		timedOut := errors.Is(queryCtx.Err(), context.DeadlineExceeded)
 		cancel()
 		if err != nil && ctx.Err() == nil {
-			slog.Warn("Account observation enrollment failed")
+			reason := "unknown"
+			var dbErr interface{ SQLState() string }
+			switch {
+			case timedOut || errors.Is(err, context.DeadlineExceeded):
+				reason = "timeout"
+			case errors.As(err, &dbErr):
+				reason = dbErr.SQLState()
+			}
+			slog.Warn("Account observation enrollment failed", "reason", reason, "duration", time.Since(now))
 		}
 		select {
 		case <-ctx.Done():
@@ -554,7 +573,48 @@ func (o *AccountObserver) Enroll(ctx context.Context) {
 	}
 }
 
+const accountEnrollmentSQL = `
+ WITH sources AS MATERIALIZED (
+     SELECT account_id,installation_id,generation,authorization_sequence,observation_only
+     FROM platform_manager.account_read_sources
+ ), picked AS (
+     -- Rank by the original ID before hiding observation-only IDs from the seed.
+     -- Market needs its own winner because it requires a native installation.
+     SELECT DISTINCT ON (m.account_id,mode.market) m.account_id,mode.market,
+         CASE WHEN NOT m.observation_only THEN m.installation_id END AS installation_id,
+         m.generation,m.authorization_sequence
+     FROM sources m CROSS JOIN (VALUES (false),(true)) AS mode(market)
+     WHERE NOT mode.market OR NOT m.observation_only
+     ORDER BY m.account_id,mode.market,m.installation_id
+ )
+ SELECT a.account_id,part.component
+ FROM platform_manager.visible_accounts a CROSS JOIN (VALUES ('installations'),('license'),('users'),('amo_market')) AS part(component)
+ LEFT JOIN platform_manager.account_refresh_slots s ON s.account_id=a.account_id AND s.component=part.component
+ LEFT JOIN platform_jobs.jobs j ON j.id=s.job_id
+ LEFT JOIN picked src ON src.account_id=a.account_id AND src.market=(part.component='amo_market')
+ LEFT JOIN platform_manager.account_refresh_exclusions x ON x.account_id=a.account_id
+ WHERE NOT COALESCE(x.technical,false)
+ AND (part.component NOT IN ('license','users') OR NOT COALESCE(x.manual_block,false))
+ AND (part.component<>'installations' OR $2)
+ AND (part.component<>'amo_market' OR ((a.amo_account_id=ANY($3::bigint[]) OR $4)
+     AND (NOT $5 OR EXISTS(SELECT FROM platform_manager.account_identities ai WHERE ai.account_id=a.account_id AND ai.current_domain LIKE '%.amocrm.ru'))
+     AND src.installation_id IS NOT NULL
+     AND NOT COALESCE(x.manual_block,false)
+     AND EXISTS(SELECT FROM platform_manager.amo_market_settings WHERE enabled)))
+ AND (part.component='installations' OR NOT $2 OR src.installation_id IS NOT NULL OR EXISTS(
+      SELECT FROM platform_manager.account_refresh_slots done JOIN platform_jobs.jobs dj ON dj.id=done.job_id
+      WHERE done.account_id=a.account_id AND done.component='installations'
+        AND done.attempted_at IS NOT NULL AND done.next_check_at>statement_timestamp() AND dj.status IN ('succeeded','dead')))
+ AND (j.id IS NULL OR j.status IN ('succeeded','dead'))
+ AND (s.next_check_at IS NULL OR s.next_check_at<=statement_timestamp()
+     OR (part.component<>'installations' AND src.installation_id IS NOT NULL
+         AND NOT COALESCE(x.manual_block,false)
+         AND (s.seed_installation_id,s.seed_generation,s.seed_authorization_sequence)
+                IS DISTINCT FROM (src.installation_id,src.generation,src.authorization_sequence)))
+ ORDER BY s.next_check_at NULLS FIRST,a.account_id,part.component LIMIT $1`
+
 func (o *AccountObserver) enroll(ctx context.Context, scanAmoStart bool) error {
+	defer prometheus.NewTimer(o.enrollmentDuration).ObserveDuration()
 	tx, err := o.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -582,33 +642,7 @@ func (o *AccountObserver) enroll(ctx context.Context, scanAmoStart bool) error {
 			limit = min(limit, 31-queued)
 		}
 	}
-	rows, err := tx.Query(ctx, `
- SELECT a.account_id,part.component
- FROM platform_manager.visible_accounts a CROSS JOIN (VALUES ('installations'),('license'),('users'),('amo_market')) AS part(component)
- LEFT JOIN platform_manager.account_refresh_slots s ON s.account_id=a.account_id AND s.component=part.component
- LEFT JOIN platform_jobs.jobs j ON j.id=s.job_id
- LEFT JOIN LATERAL (SELECT CASE WHEN NOT m.observation_only THEN m.installation_id END AS installation_id,m.generation,m.authorization_sequence FROM platform_manager.account_read_sources m
-     WHERE m.account_id=a.account_id AND (part.component<>'amo_market' OR NOT m.observation_only) ORDER BY m.installation_id LIMIT 1) src ON true
- LEFT JOIN platform_manager.account_refresh_exclusions x ON x.account_id=a.account_id
- WHERE NOT COALESCE(x.technical,false)
- AND (part.component NOT IN ('license','users') OR NOT COALESCE(x.manual_block,false))
- AND (part.component<>'installations' OR $2)
- AND (part.component<>'amo_market' OR ((a.amo_account_id=ANY($3::bigint[]) OR $4)
-     AND (NOT $5 OR EXISTS(SELECT FROM platform_manager.account_identities ai WHERE ai.account_id=a.account_id AND ai.current_domain LIKE '%.amocrm.ru'))
-     AND src.installation_id IS NOT NULL
-     AND NOT COALESCE(x.manual_block,false)
-     AND EXISTS(SELECT FROM platform_manager.amo_market_settings WHERE enabled)))
- AND (part.component='installations' OR NOT $2 OR src.installation_id IS NOT NULL OR EXISTS(
-      SELECT FROM platform_manager.account_refresh_slots done JOIN platform_jobs.jobs dj ON dj.id=done.job_id
-      WHERE done.account_id=a.account_id AND done.component='installations'
-        AND done.attempted_at IS NOT NULL AND done.next_check_at>statement_timestamp() AND dj.status IN ('succeeded','dead')))
- AND (j.id IS NULL OR j.status IN ('succeeded','dead'))
- AND (s.next_check_at IS NULL OR s.next_check_at<=statement_timestamp()
-     OR (part.component<>'installations' AND src.installation_id IS NOT NULL
-         AND NOT COALESCE(x.manual_block,false)
-         AND (s.seed_installation_id,s.seed_generation,s.seed_authorization_sequence)
-                IS DISTINCT FROM (src.installation_id,src.generation,src.authorization_sequence)))
- ORDER BY s.next_check_at NULLS FIRST,a.account_id,part.component LIMIT $1`, limit, o.directory != nil, o.market.accountIDs(), o.market != nil && o.market.allAccounts, o.market.russianOnly())
+	rows, err := tx.Query(ctx, accountEnrollmentSQL, limit, o.directory != nil, o.market.accountIDs(), o.market != nil && o.market.allAccounts, o.market.russianOnly())
 	if err != nil {
 		return err
 	}

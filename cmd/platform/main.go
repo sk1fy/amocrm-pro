@@ -154,6 +154,7 @@ func run() error {
 	if cfg.workers > 0 {
 		handlers := map[queue.Kind]queue.Handler{productplatform.DrainKind: queue.SimpleHandler(lifecycle.DrainJob)}
 		if accountObserver != nil {
+			accountObserver.RegisterMetrics(registry)
 			handlers[productplatform.AccountRefreshJob] = accountObserver.RefreshJob
 		}
 		queueConfig := queue.DefaultConfig(cfg.workers)
