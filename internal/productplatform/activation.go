@@ -71,6 +71,17 @@ func validActivation(input wire.ActivationRequest) bool {
 	return true
 }
 
+const activationScopeSQL = `
+		SELECT e.id,f.eligible
+		FROM platform_lifecycle.cursors c
+		JOIN platform_lifecycle.episodes e ON e.installation_id=c.installation_id AND e.generation=c.generation
+		JOIN platform_manager.account_memberships m ON m.installation_id=c.installation_id
+		LEFT JOIN platform_manager.free_widget_access f ON f.installation_id=c.installation_id AND f.generation=c.generation
+		WHERE c.installation_id=$1 AND m.integration_id=$2 AND m.amo_account_id=$3
+		  AND c.generation=$4 AND c.authorization_sequence=$5
+		  AND c.effective_authorization='authorized' AND e.closed_at IS NULL
+		FOR UPDATE OF c`
+
 func (s *LifecycleStore) storeActivation(ctx context.Context, input wire.ActivationRequest) (wire.ActivationResult, error) {
 	var result wire.ActivationResult
 	tx, err := s.pool.Begin(ctx)
@@ -81,16 +92,7 @@ func (s *LifecycleStore) storeActivation(ctx context.Context, input wire.Activat
 	p := input.Scope
 	var episode uuid.UUID
 	var eligible *bool
-	err = tx.QueryRow(ctx, `
-		SELECT e.id,f.eligible
-		FROM platform_lifecycle.cursors c
-		JOIN platform_lifecycle.episodes e ON e.installation_id=c.installation_id AND e.generation=c.generation
-		JOIN platform_manager.account_memberships m ON m.installation_id=c.installation_id
-		LEFT JOIN platform_manager.free_widget_access f ON f.installation_id=c.installation_id AND f.generation=c.generation
-		WHERE c.installation_id=$1 AND m.integration_id=$2 AND m.amo_account_id=$3
-		  AND c.generation=$4 AND c.authorization_sequence=$5
-		  AND c.effective_authorization='authorized' AND e.closed_at IS NULL
-		FOR UPDATE OF c`, p.Installation, p.Integration, p.Account, p.Generation, p.AuthorizationSequence).Scan(&episode, &eligible)
+	err = tx.QueryRow(ctx, activationScopeSQL, p.Installation, p.Integration, p.Account, p.Generation, p.AuthorizationSequence).Scan(&episode, &eligible)
 	if err != nil {
 		return result, err
 	}

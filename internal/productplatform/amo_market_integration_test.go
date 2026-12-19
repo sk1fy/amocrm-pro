@@ -78,6 +78,7 @@ func TestPlatformAmoMarketScheduleAndDelivery(t *testing.T) {
 	defer jobs.Close()
 	pilot := managerPilot{ctx: ctx, owner: owner}
 	pilot.fixture(t)
+	pilot.otherInstallation = uuid.MustParse("20000000-0000-4000-8000-000000000001")
 	_, err = owner.Exec(ctx, `DELETE FROM platform_jobs.jobs WHERE kind='accounts.refresh';
 		UPDATE platform_manager.amo_market_settings SET enabled=false,version=1`)
 	mustManager(t, err)
@@ -151,9 +152,35 @@ func TestPlatformAmoMarketScheduleAndDelivery(t *testing.T) {
 	observer.SetAmoMarket(cfg.AmoMarket)
 	managerRequest(t, http.DefaultClient, http.MethodPut, settings, writer, enable, `{"enabled":true}`, http.StatusOK)
 	managerRequest(t, http.DefaultClient, http.MethodGet, server.URL+enable.receiptPath(), writer, managerTestCommand{}, "", http.StatusOK)
+	// The first source in UUID order is observation-only. Market must still
+	// select the native installation even when the ordinary winner is different.
+	observed := uuid.MustParse("10000000-0000-4000-8000-000000000001")
+	_, err = owner.Exec(ctx, `INSERT INTO platform_manager.core_inventory
+		(installation_id,account_id,integration_id,product_id,registered_at,observed_at,current,lifecycle_sequence,observation_only,auth_state)
+		SELECT $1,account_id,integration_id,product_id,now(),now(),true,0,true,'authorized'
+		FROM platform_lifecycle.account_products WHERE installation_id=$2`, observed, pilot.otherInstallation)
+	mustManager(t, err)
+	source, err := accountSourceScope(ctx, jobs, account)
+	mustManager(t, err)
+	if source.Installation != observed || !source.ObservationOnly {
+		t.Fatal("expected observation-only source to sort first")
+	}
+	verifyEnrollmentMigration(t, ctx, owner, pilot.otherInstallation)
+	registry := prometheus.NewRegistry()
+	observer.RegisterMetrics(registry)
 	mustManager(t, observer.enroll(ctx, false))
-	var scheduled uuid.UUID
-	mustManager(t, owner.QueryRow(ctx, "SELECT job_id FROM platform_manager.account_refresh_slots WHERE account_id=$1 AND component='amo_market'", account).Scan(&scheduled))
+	families, err := registry.Gather()
+	mustManager(t, err)
+	if len(families) != 1 || families[0].GetName() != "platform_account_enrollment_duration_seconds" || families[0].Metric[0].GetHistogram().GetSampleCount() != 3 {
+		t.Fatalf("expected two idle market checks and one eligible check in histogram: %v", families)
+	}
+	var scheduled, seed uuid.UUID
+	mustManager(t, owner.QueryRow(ctx, "SELECT job_id,seed_installation_id FROM platform_manager.account_refresh_slots WHERE account_id=$1 AND component='amo_market'", account).Scan(&scheduled, &seed))
+	if seed != pilot.otherInstallation {
+		t.Fatalf("market seed = %s, want %s", seed, pilot.otherInstallation)
+	}
+	_, err = owner.Exec(ctx, "DELETE FROM platform_manager.core_inventory WHERE installation_id=$1", observed)
+	mustManager(t, err)
 	disable := newManagerTestCommand(uuid.Nil, 2)
 	managerRequest(t, http.DefaultClient, http.MethodPut, settings, writer, disable, `{"enabled":false}`, http.StatusOK)
 	var changes int
