@@ -225,7 +225,11 @@ func retryableOAuthFailure(failure *OAuthFailure) bool {
 // alone never proves removal: when an allowed credential of the same account
 // exists, /api/v4/widgets is checked for an explicit inactive state.
 func NewDisconnectJobHandler(store *Store, gateway OAuthGateway, budget ...*amocrm.Client) jobs.Handler {
-	tokens := NewTokenProvider(store.pool, store.cipher, gateway)
+	return NewDisconnectHandlerWithProvider(store, gateway, NewTokenProvider(store.pool, store.cipher, gateway), budget...)
+}
+
+// NewDisconnectHandlerWithProvider takes a dedicated provider owned by the disconnect worker.
+func NewDisconnectHandlerWithProvider(store *Store, gateway OAuthGateway, tokens *TokenProvider, budget ...*amocrm.Client) jobs.Handler {
 	tokens.disconnectProbe = true
 	lifecycle := corelifecycle.NewStore(store.pool)
 	verifier, _ := gateway.(WidgetVerifier)

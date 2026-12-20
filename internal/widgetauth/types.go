@@ -33,6 +33,9 @@ type Claims struct {
 // VerificationMaterial contains the trusted database values needed to verify
 // a token. It is selected using the unverified client_uuid/account_id hint.
 type VerificationMaterial struct {
+	product                string
+	status                 string
+	revoked                bool
 	IntegrationID          uuid.UUID
 	InstallationID         uuid.UUID
 	ClientUUID             string
@@ -69,6 +72,7 @@ type SecretOpener interface {
 // Mutating handlers using deferred consumption must commit UsedToken together
 // with their durable side effect; Authenticate already performs consumption.
 type Principal struct {
+	Product          string
 	IntegrationID    uuid.UUID
 	InstallationID   uuid.UUID
 	AccountID        int64

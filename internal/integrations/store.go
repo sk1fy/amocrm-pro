@@ -318,6 +318,20 @@ func (s *Store) applyInstallation(ctx context.Context, tx pgx.Tx, c Command) (Re
 	if err != nil {
 		return Result{}, errors.New("read installation failed")
 	}
+	// A disabled staged import must not be enabled around the Platform gate.
+	if c.Action == "enable-installation" {
+		var staging bool
+		err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM platform_lifecycle_ledger l
+ WHERE l.installation_id=$1 AND l.sequence=1 AND l.reason='legacy_import'
+ AND NOT EXISTS(SELECT FROM platform_lifecycle_ledger fresh WHERE fresh.installation_id=$1 AND fresh.reason='oauth_upsert')
+ AND NOT EXISTS(SELECT FROM audit_log a WHERE a.installation_id=$1 AND a.action='oauth.legacy_import'))`, c.InstallationID).Scan(&staging)
+		if err != nil {
+			return Result{}, err
+		}
+		if staging {
+			return Result{}, stateError("unconfirmed legacy import requires fresh OAuth")
+		}
+	}
 	next, err := installationTransition(c.Action, current)
 	if err != nil {
 		return Result{}, err

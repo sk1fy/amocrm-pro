@@ -40,6 +40,7 @@ type IntegrationInput struct {
 }
 
 type Store struct {
+	legacyCheck   func(context.Context, wire.LegacyCheck) (bool, error)
 	installPolicy func(context.Context, uuid.UUID) (bool, error)
 	pool          *pgxpool.Pool
 	cipher        Cipher
@@ -182,6 +183,7 @@ const reauthorizationTargetSQL = `
 					WHERE b.installation_id=i.id AND b.integration_id=i.integration_id AND b.amo_account_id=i.account_id)))`
 
 type reauthorizationScope struct {
+	legacyInsert bool
 	installation uuid.UUID
 	sequence     int64
 	revision     time.Time
@@ -410,6 +412,23 @@ func (s *Store) saveInstallation(ctx context.Context, integration Integration, a
 		return InstallationResult{}, fmt.Errorf("check integration before authorization: %w", err)
 	}
 
+	if scope.legacyInsert {
+		// Serialize imports per integration without taking table locks.
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, integration.ID.String()); err != nil {
+			return InstallationResult{}, err
+		}
+		var conflict bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM installations WHERE integration_id=$1 AND lower(account_domain)=$2 AND account_id<>$3)`, integration.ID, accountDomain, account.ID).Scan(&conflict); err != nil {
+			return InstallationResult{}, err
+		}
+		if conflict {
+			return InstallationResult{}, errLegacyConflict
+		}
+		var valid bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM integrations n JOIN platform_lifecycle_integrations m ON m.integration_id=n.id WHERE n.id=$1 AND n.client_id=$2 AND n.code=$3 AND m.auto_enroll AND m.product_code=n.code)`, integration.ID, integration.ClientID, integration.Code).Scan(&valid); err != nil || !valid {
+			return InstallationResult{}, ErrIntegrationNotFound
+		}
+	}
 	if scope.installation != uuid.Nil {
 		var locked uuid.UUID
 		if err := tx.QueryRow(ctx, `SELECT id FROM installations WHERE id=$1 AND integration_id=$2 FOR UPDATE`,
@@ -446,7 +465,7 @@ func (s *Store) saveInstallation(ctx context.Context, integration Integration, a
 		INSERT INTO installations (
 			id, integration_id, account_id, account_domain, status,
 			webhook_status, webhook_settings, installed_by
-		) VALUES ($1, $2, $3, $4, 'active', 'pending', $5, NULLIF($6::bigint,0))
+		) VALUES ($1, $2, $3, $4, CASE WHEN $7::boolean THEN 'pending' ELSE 'active' END, 'pending', $5, NULLIF($6::bigint,0))
 		ON CONFLICT (integration_id, account_id) DO UPDATE
 		SET account_domain = EXCLUDED.account_domain,
             installed_by = CASE WHEN installations.status='uninstalled' THEN EXCLUDED.installed_by ELSE installations.installed_by END,
@@ -455,12 +474,19 @@ func (s *Store) saveInstallation(ctx context.Context, integration Integration, a
 			webhook_settings = EXCLUDED.webhook_settings,
 			webhook_last_error = NULL,
 			updated_at = now()
+		WHERE NOT $7::boolean
 		RETURNING id, webhook_key_hash, webhook_key_ciphertext, webhook_key_key_version`,
-		candidateID, integration.ID, account.ID, accountDomain, integration.WebhookEvents, account.CurrentUserID,
+		candidateID, integration.ID, account.ID, accountDomain, integration.WebhookEvents, account.CurrentUserID, scope.legacyInsert,
 	).Scan(&installationID, &existingWebhookHash, &existingWebhookCiphertext, &existingWebhookKeyVersion); err != nil {
 		return InstallationResult{}, fmt.Errorf("upsert installation: %w", err)
 	}
 
+	if scope.legacyInsert {
+		if _, err := tx.Exec(ctx, `INSERT INTO audit_log(installation_id,actor_type,action,object_type,object_id,metadata)
+ VALUES($1,'oauth','oauth.legacy_staged','installation',$1::uuid::text,'{}')`, installationID); err != nil {
+			return InstallationResult{}, err
+		}
+	}
 	// The callback host alone is not an identity observation. Require the
 	// subdomain returned by the authenticated account lookup to agree.
 	var verifiedDomain string
@@ -471,7 +497,7 @@ func (s *Store) saveInstallation(ctx context.Context, integration Integration, a
 	evidence := uuid.New()
 	rotateWebhook, err := corelifecycle.NewStore(s.pool).RecordOAuth(ctx, tx, corelifecycle.Installation{
 		ID: installationID, Integration: integration.ID, Account: account.ID, InstalledBy: account.CurrentUserID,
-		OAuthSource: source, AccountDomain: verifiedDomain,
+		OAuthSource: source, AccountDomain: verifiedDomain, LegacyImport: scope.legacyInsert,
 	}, installationID == candidateID, evidence)
 	if err != nil {
 		return InstallationResult{}, fmt.Errorf("record Platform OAuth lifecycle: %w", err)
@@ -481,6 +507,9 @@ func (s *Store) saveInstallation(ctx context.Context, integration Integration, a
 	if err := tx.QueryRow(ctx, `SELECT event_id FROM platform_lifecycle_ledger WHERE installation_id=$1 AND evidence_id=$2`, installationID, evidence).Scan(&eventID); err == nil {
 		text := eventID.String()
 		lifecycleEventID = &text
+	}
+	if scope.legacyInsert && lifecycleEventID == nil {
+		return InstallationResult{}, errors.New("legacy import requires a scoped lifecycle event")
 	}
 	if rotateWebhook || len(existingWebhookHash) == 0 || len(existingWebhookCiphertext) == 0 || existingWebhookKeyVersion == nil {
 		plainWebhookKey := make([]byte, 32)
@@ -542,6 +571,12 @@ func (s *Store) saveInstallation(ctx context.Context, integration Integration, a
 		return InstallationResult{}, fmt.Errorf("save OAuth credentials: %w", err)
 	}
 
+	if scope.legacyInsert {
+		if err := tx.Commit(ctx); err != nil {
+			return InstallationResult{}, err
+		}
+		return InstallationResult{ID: installationID, AccountID: account.ID, Status: "pending"}, nil
+	}
 	// A new OAuth authorization fences Task Control even if a disconnect hook
 	// was lost and the registry still said active. Refresh does not use this path.
 	if _, err := tx.Exec(ctx, `UPDATE task_control_installation_versions SET generation=generation+1,revision=revision+1,evidence='registry',signal_pending=false WHERE installation_id=$1`, installationID); err != nil {

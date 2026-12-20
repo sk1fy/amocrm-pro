@@ -231,3 +231,27 @@ func TestPrincipalContextHelpers(t *testing.T) {
 		t.Fatalf("PrincipalFromContext() = %+v/%v, want %+v/true", got, ok, want)
 	}
 }
+
+func TestVerifiedStatusDenial(t *testing.T) {
+	f := newAuthFixture(t)
+	f.repository.material.status = "reauth_required"
+	token := signClaims(t, f.claims, f.secret, jwt.SigningMethodHS256)
+	h := f.authenticator.VerifyWithAdmission(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Fatal("inactive installation admitted") }), func(http.ResponseWriter, Principal) bool { return true })
+	check := func(origin, raw string, want bool) {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodGet, "/connection", nil)
+		r.Header.Set("Origin", origin)
+		r.Header.Set("X-Auth-Token", raw)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != 401 || (w.Body.String() == `{"error":{"code":"oauth_revoked"}}`) != want {
+			t.Fatalf("unexpected response %d %s", w.Code, w.Body)
+		}
+	}
+	check("", token, false)
+	f.repository.material.revoked = true
+	check("https://other.amocrm.ru", token, false)
+	check("", token+"bad", false)
+	check("", token, true)
+	check("", token, false)
+}

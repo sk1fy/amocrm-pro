@@ -65,19 +65,37 @@ func DeliveryHandler(store *Store, origin, identityDir string) (jobs.Handler, er
 		return nil, err
 	}
 
-	return func(ctx context.Context, job jobs.Job) (json.RawMessage, error) {
+	var deliver jobs.Handler
+	deliver = func(ctx context.Context, job jobs.Job) (json.RawMessage, error) {
 		var payload struct {
 			EventID uuid.UUID `json:"event_id"`
 		}
 		if job.InstallationID == nil || job.ResourceID == nil || job.ResourceType == nil ||
-			(*job.ResourceType != "platform_lifecycle" && *job.ResourceType != "platform_lifecycle_diagnostic" && *job.ResourceType != "platform_usage") ||
+			(*job.ResourceType != recoveryResource && *job.ResourceType != "platform_lifecycle" && *job.ResourceType != "platform_lifecycle_diagnostic" && *job.ResourceType != "platform_usage") ||
 			json.Unmarshal(job.Payload, &payload) != nil ||
 			payload.EventID == uuid.Nil || *job.ResourceID != payload.EventID.String() {
 			return nil, jobs.Permanent("invalid_lifecycle_delivery", errors.New("invalid Platform delivery job scope"))
 		}
 		var raw []byte
+		var product string
+		var legacy bool
 		requestEndpoint := endpoint.String()
-		if job.ResourceType != nil && *job.ResourceType == "platform_lifecycle_diagnostic" {
+		if *job.ResourceType == recoveryResource {
+			var loadErr error
+			raw, product, legacy, loadErr = store.guardedEvent(ctx, *job.InstallationID, payload.EventID)
+			if loadErr != nil {
+				return nil, loadErr
+			}
+			if legacy && raw == nil {
+				return json.Marshal(wire.Receipt{EventID: payload.EventID, State: "applied"})
+			}
+			if !wire.RecoveryProduct(product) {
+				return nil, ErrAccessProofDenied
+			}
+			target := *endpoint
+			target.Path = wire.GuardedEventsPath
+			requestEndpoint = target.String()
+		} else if job.ResourceType != nil && *job.ResourceType == "platform_lifecycle_diagnostic" {
 			err := store.pool.QueryRow(ctx, `
 				SELECT body FROM platform_lifecycle_diagnostic_ledger WHERE event_id=$1 AND installation_id=$2`, payload.EventID, job.InstallationID).Scan(&raw)
 			if err != nil {
@@ -96,10 +114,25 @@ func DeliveryHandler(store *Store, origin, identityDir string) (jobs.Handler, er
 			target.Path = wire.UsagePath
 			requestEndpoint = target.String()
 		} else {
-			err := store.pool.QueryRow(ctx, `
-				SELECT body FROM platform_lifecycle_ledger WHERE event_id=$1 AND installation_id=$2`, payload.EventID, job.InstallationID).Scan(&raw)
+			// A normal callback can overtake the first staged job. Deliver
+			// that exact prefix first, without releasing superseded credentials.
+			var prerequisite *uuid.UUID
+			err := store.pool.QueryRow(ctx, `SELECT current_event.body,
+ (SELECT first_event.event_id FROM platform_lifecycle_ledger first_event
+ WHERE first_event.installation_id=current_event.installation_id AND first_event.sequence=1
+ AND first_event.reason='legacy_import' AND current_event.sequence>1
+ AND NOT EXISTS(SELECT FROM platform_lifecycle_deliveries d WHERE d.event_id=first_event.event_id))
+ FROM platform_lifecycle_ledger current_event
+ WHERE current_event.event_id=$1 AND current_event.installation_id=$2 AND current_event.reason<>'legacy_import'`, payload.EventID, job.InstallationID).Scan(&raw, &prerequisite)
 			if err != nil {
 				return nil, err
+			}
+			if prerequisite != nil {
+				kind, id := recoveryResource, prerequisite.String()
+				body, _ := json.Marshal(map[string]uuid.UUID{"event_id": *prerequisite})
+				if _, err := deliver(ctx, jobs.Job{InstallationID: job.InstallationID, ResourceType: &kind, ResourceID: &id, Payload: body}); err != nil {
+					return nil, err
+				}
 			}
 		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, requestEndpoint, bytes.NewReader(raw))
@@ -107,6 +140,9 @@ func DeliveryHandler(store *Store, origin, identityDir string) (jobs.Handler, er
 			return nil, err
 		}
 		req.Header.Set("Content-Type", "application/json")
+		if product != "" {
+			req.Header.Set("X-Recovery-Product", product)
+		}
 		response, err := client.Do(req)
 		if err != nil {
 			return nil, errors.New("Platform lifecycle delivery unavailable")
@@ -120,8 +156,17 @@ func DeliveryHandler(store *Store, origin, identityDir string) (jobs.Handler, er
 		if err != nil || wire.Decode(body, &receipt) != nil || receipt.EventID != payload.EventID {
 			return nil, errors.New("invalid Platform lifecycle receipt")
 		}
-		if receipt.State != "recorded" {
+		expected := "recorded"
+		if product != "" {
+			expected = "applied"
+		}
+		if receipt.State != expected {
 			return nil, errors.New("invalid Platform lifecycle receipt")
+		}
+		if legacy {
+			if err := store.finishLegacy(ctx, *job.InstallationID, payload.EventID, product); err != nil {
+				return nil, err
+			}
 		}
 		if job.ResourceType != nil && *job.ResourceType == "platform_usage" {
 			if _, err := store.pool.Exec(ctx, `UPDATE widget_feature_usage SET delivered_at=COALESCE(delivered_at,now()) WHERE event_id=$1`, payload.EventID); err != nil {
@@ -141,7 +186,8 @@ func DeliveryHandler(store *Store, origin, identityDir string) (jobs.Handler, er
 			return nil, err
 		}
 		return json.Marshal(receipt)
-	}, nil
+	}
+	return deliver, nil
 }
 
 // Distinguish an unavailable new route on rollback from a real scope
@@ -205,7 +251,7 @@ func (s *Store) Replay(ctx context.Context, installation uuid.UUID, first, last 
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	rows, err := tx.Query(ctx, `
-		SELECT l.event_id FROM platform_lifecycle_ledger l
+		SELECT l.event_id,l.reason FROM platform_lifecycle_ledger l
 		JOIN installations i ON i.id=l.installation_id
 		JOIN platform_lifecycle_scope s ON s.integration_id=i.integration_id AND s.account_id=i.account_id
 		WHERE l.installation_id=$1 AND l.sequence BETWEEN $2 AND $3 ORDER BY l.sequence`, installation, first, last)
@@ -213,12 +259,15 @@ func (s *Store) Replay(ctx context.Context, installation uuid.UUID, first, last 
 		return err
 	}
 	var events []uuid.UUID
+	guarded := map[uuid.UUID]bool{}
 	for rows.Next() {
 		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
+		var reason string
+		if err := rows.Scan(&id, &reason); err != nil {
 			rows.Close()
 			return err
 		}
+		guarded[id] = reason == LegacyImportReason
 		events = append(events, id)
 	}
 	if err := rows.Err(); err != nil {
@@ -228,7 +277,7 @@ func (s *Store) Replay(ctx context.Context, installation uuid.UUID, first, last 
 		return errors.New("replay range is absent from the scoped Core ledger")
 	}
 	for _, event := range events {
-		if err := s.enqueue(ctx, tx, installation, event); err != nil {
+		if err := s.enqueueEvent(ctx, tx, installation, event, guarded[event]); err != nil {
 			return err
 		}
 	}

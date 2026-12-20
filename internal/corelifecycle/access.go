@@ -35,11 +35,7 @@ type platformInstallationAuthority struct {
 	authorizationSequence int64
 }
 
-func (s *Store) platformInstallationAuthority(ctx context.Context, account int64, installation, integration uuid.UUID) (platformInstallationAuthority, error) {
-	var authority platformInstallationAuthority
-	var product *string
-	var unambiguous, authorized bool
-	err := s.pool.QueryRow(ctx, `
+const authoritySQL = `
 		SELECT m.product_code,i.account_domain,
 			p.account_id IS NOT NULL
 				AND (m.auto_enroll OR EXISTS(SELECT 1 FROM platform_lifecycle_manifest WHERE version=1))
@@ -57,9 +53,42 @@ func (s *Store) platformInstallationAuthority(ctx context.Context, account int64
 		LEFT JOIN platform_lifecycle_scope p ON p.integration_id=i.integration_id AND p.account_id=i.account_id
 		LEFT JOIN platform_lifecycle_cursors c ON c.installation_id=i.id
 		WHERE i.id=$1 AND i.integration_id=$2 AND i.account_id=$3
-			AND n.status='active' AND i.status='active'`,
-		installation, integration, account).
-		Scan(&product, &authority.domain, &unambiguous, &authorized, &authority.generation, &authority.authorizationSequence)
+			AND n.status='active' AND i.status='active'`
+
+// ConsumeConnection binds replay admission and the existing scope read in
+// one PostgreSQL round trip. It runs only after JWT, origin and rate checks.
+func (s *Store) ConsumeConnection(ctx context.Context, p widgetauth.Principal) error {
+	if p.TokenID == "" || !p.TokenRetainUntil.After(time.Now()) {
+		return widgetauth.ErrInvalidToken
+	}
+	var batch pgx.Batch
+	widgetauth.QueueConsumption(&batch, p.UsedToken())
+	batch.Queue(authoritySQL, p.InstallationID, p.IntegrationID, p.AccountID)
+	result := s.pool.SendBatch(ctx, &batch)
+	defer result.Close()
+	tag, err := result.Exec()
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return widgetauth.ErrReplay
+	}
+	_, err = scanAuthority(result.QueryRow())
+	if finishErr := result.Close(); finishErr != nil {
+		return finishErr
+	}
+	return err
+}
+
+func (s *Store) platformInstallationAuthority(ctx context.Context, account int64, installation, integration uuid.UUID) (platformInstallationAuthority, error) {
+	return scanAuthority(s.pool.QueryRow(ctx, authoritySQL, installation, integration, account))
+}
+
+func scanAuthority(row pgx.Row) (platformInstallationAuthority, error) {
+	var authority platformInstallationAuthority
+	var product *string
+	var unambiguous, authorized bool
+	err := row.Scan(&product, &authority.domain, &unambiguous, &authorized, &authority.generation, &authority.authorizationSequence)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return platformInstallationAuthority{}, ErrAccessProofDenied

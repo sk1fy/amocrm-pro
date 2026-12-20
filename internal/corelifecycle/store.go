@@ -32,6 +32,7 @@ func NewStore(pool *pgxpool.Pool) *Store {
 }
 
 type Installation struct {
+	LegacyImport      bool
 	InstalledBy       int64
 	ID                uuid.UUID
 	Integration       uuid.UUID
@@ -137,7 +138,11 @@ func (s *Store) RecordOAuth(ctx context.Context, tx pgx.Tx, i Installation, inse
 		}
 	}
 	if inserted {
-		return rotate, s.append(ctx, tx, i, cursor{generation: 1}, wire.Installed, "", "core_oauth", evidence, "oauth_insert")
+		reason := "oauth_insert"
+		if i.LegacyImport {
+			reason = LegacyImportReason
+		}
+		return rotate, s.append(ctx, tx, i, cursor{generation: 1}, wire.Installed, "", "core_oauth", evidence, reason)
 	}
 
 	c, err := readCursor(ctx, tx, i.ID)
@@ -254,7 +259,7 @@ func (s *Store) appendAt(ctx context.Context, tx pgx.Tx, i Installation, c curso
 		VALUES($1,$2,$3,$4,$5,$6)`, event.ID, i.ID, c.sequence, evidence, reason, body); err != nil {
 		return err
 	}
-	return s.enqueue(ctx, tx, i.ID, event.ID)
+	return s.enqueueEvent(ctx, tx, i.ID, event.ID, i.LegacyImport)
 }
 
 func reconcile(ctx context.Context, tx pgx.Tx, id uuid.UUID, reason string) error {
@@ -271,9 +276,13 @@ func resolve(ctx context.Context, tx pgx.Tx, id uuid.UUID, reason string) error 
 	return err
 }
 
-func (s *Store) enqueue(ctx context.Context, tx pgx.Tx, installation, event uuid.UUID) error {
+func (s *Store) enqueueEvent(ctx context.Context, tx pgx.Tx, installation, event uuid.UUID, guarded bool) error {
+	resource := "platform_lifecycle"
+	if guarded {
+		resource = recoveryResource
+	}
 	_, err := s.jobs.EnqueueTx(ctx, tx, jobs.EnqueueParams{
-		InstallationID: &installation, Type: JobType, ResourceType: "platform_lifecycle",
+		InstallationID: &installation, Type: JobType, ResourceType: resource,
 		ResourceID: event.String(), Payload: map[string]any{"event_id": event}, MaxAttempts: 8,
 	})
 	return err

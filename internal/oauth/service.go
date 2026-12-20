@@ -59,7 +59,7 @@ func (s *Service) StartReauthorization(ctx context.Context, installation uuid.UU
 	if err != nil {
 		return "", err
 	}
-	state, _, err := s.store.createState(ctx, target.integration, "", s.stateTTL, reauthorizationScope{installation, sequence, target.revision})
+	state, _, err := s.store.createState(ctx, target.integration, "", s.stateTTL, reauthorizationScope{installation: installation, sequence: sequence, revision: target.revision})
 	if err != nil {
 		return "", err
 	}

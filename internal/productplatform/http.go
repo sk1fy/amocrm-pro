@@ -49,6 +49,10 @@ func PrivateHandler(core, manager http.Handler) http.Handler {
 	}
 
 	mux := http.NewServeMux()
+	mux.Handle(wire.GuardedEventsPath, requireIdentity(coreIdentity, core))
+	mux.Handle(wire.LegacyCheckPath, requireIdentity(coreIdentity, core))
+	mux.Handle(wire.InventoryPath, requireIdentity(coreIdentity, core))
+	mux.Handle(wire.PositionsPath, requireIdentity(coreIdentity, core))
 	mux.Handle(wire.CatalogPath, requireIdentity(coreIdentity, core))
 	mux.Handle(coreEventsPath, requireIdentity(coreIdentity, core))
 	mux.Handle(wire.DiagnosticsPath, requireIdentity(coreIdentity, core))

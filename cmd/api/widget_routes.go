@@ -8,7 +8,7 @@ import (
 	"github.com/sk1fy/amocrm-pro/internal/widgetlimit"
 )
 
-// All widget routes share one limiter. Read requests consume only after rate
+// The caller selects the limiter for the route class. Read requests consume only after rate
 // admission; product actions consume within their durable admission transaction.
 func protectWidgetRoute(authenticator *widgetauth.Authenticator, limiter *widgetlimit.Limiter,
 	cors func(http.Handler) http.Handler, consume bool, handler http.Handler,
@@ -16,7 +16,7 @@ func protectWidgetRoute(authenticator *widgetauth.Authenticator, limiter *widget
 	if consume {
 		handler = widgetauth.ConsumptionMiddleware(authenticator)(handler)
 	}
-	return cors(widgetauth.VerificationMiddleware(authenticator)(
-		widgetcors.BindPrincipalIssuer(limiter.Middleware(handler)),
+	return cors(authenticator.VerifyWithAdmission(
+		widgetcors.BindPrincipalIssuer(limiter.Middleware(handler)), limiter.Admit,
 	))
 }

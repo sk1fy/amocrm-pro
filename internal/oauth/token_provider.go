@@ -32,6 +32,7 @@ type TokenProvider struct {
 // local persist has not yet committed. The consumed refresh token must not be
 // sent again; a crash before persist requires reauthorization.
 type pendingRotation struct {
+	expiresAt       time.Time
 	disconnectCheck uuid.UUID
 	observedVersion int64
 	leaseToken      uuid.UUID
@@ -309,7 +310,7 @@ func (p *TokenProvider) rotateClaimed(ctx context.Context, claim refreshClaim, c
 		return amocrm.AccessToken{}, failure
 	}
 
-	rotation := pendingRotation{observedVersion: observedVersion, leaseToken: claim.leaseToken, token: refreshed, disconnectCheck: checkID}
+	rotation := pendingRotation{expiresAt: tokenExpiry(refreshed), observedVersion: observedVersion, leaseToken: claim.leaseToken, token: refreshed, disconnectCheck: checkID}
 	p.rememberPending(installationID, rotation)
 	return p.persistRotated(ctx, installationID, rotation)
 }
@@ -329,7 +330,7 @@ func (p *TokenProvider) persistRotated(
 			p.forgetPending(installationID, observedVersion)
 			return access, nil
 		}
-		if errors.Is(err, errRefreshFenceLost) {
+		if errors.Is(err, errRefreshFenceLost) || errors.Is(err, errRotatedExpired) {
 			p.forgetPending(installationID, observedVersion)
 			return amocrm.AccessToken{}, err
 		}
@@ -355,7 +356,7 @@ func (p *TokenProvider) finalizeRotated(
 	if refreshKeyVersion != keyVersion {
 		return amocrm.AccessToken{}, errors.New("active encryption key changed during token refresh")
 	}
-	expiresAt := tokenExpiry(refreshed)
+	expiresAt := rotation.expiresAt
 
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
@@ -381,9 +382,17 @@ func (p *TokenProvider) finalizeRotated(
 	if locked.LeaseToken == nil || *locked.LeaseToken != rotation.leaseToken {
 		return amocrm.AccessToken{}, errRefreshFenceLost
 	}
+	if expiresAt.IsZero() {
+		return amocrm.AccessToken{}, errors.New("rotation expiry not captured")
+	}
+	if !locked.LeaseHeld {
+		if err = p.restoreLateRotation(ctx, tx, locked); err != nil {
+			return amocrm.AccessToken{}, err
+		}
+	}
 	if _, err := tx.Exec(ctx, `
-		UPDATE oauth_credentials
-		SET access_token_ciphertext = $2, refresh_token_ciphertext = $3,
+  UPDATE oauth_credentials
+  SET access_token_ciphertext = $2, refresh_token_ciphertext = $3,
 			expires_at = $4, token_version = token_version + 1,
 			key_version = $5, refreshed_at = now(), updated_at = now(),
 			lease_token = NULL, lease_until = NULL,
@@ -413,6 +422,10 @@ func (p *TokenProvider) finalizeRotated(
 	locked.KeyVersion = keyVersion
 	locked.TokenVersion++
 	locked.LeaseHeld = false
+	if !expiresAt.After(time.Now()) {
+		p.forgetPending(installationID, observedVersion)
+		return amocrm.AccessToken{}, errRotatedExpired
+	}
 	return p.decryptAccess(locked)
 }
 

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/sk1fy/amocrm-pro/internal/buildinfo"
 	"log/slog"
 	"net/http"
 	"os"
@@ -17,6 +16,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/sk1fy/amocrm-pro/internal/admincommand"
 	"github.com/sk1fy/amocrm-pro/internal/admincrm"
+	"github.com/sk1fy/amocrm-pro/internal/buildinfo"
 	"github.com/sk1fy/amocrm-pro/internal/companycrm"
 	"github.com/sk1fy/amocrm-pro/internal/companyentry"
 	"github.com/sk1fy/amocrm-pro/internal/componentruntime"
@@ -92,6 +92,7 @@ func run() error {
 	defer pool.Close()
 
 	registry := prometheus.NewRegistry()
+	monitorWidgetHealth(ctx, pool, registry, logger)
 	registry.MustRegister(prometheus.NewGoCollector(), prometheus.NewProcessCollector(prometheus.ProcessCollectorOpts{}))
 	cleanupMetrics := maintenance.NewMetrics(registry)
 	jobMetrics := jobs.NewMetrics(registry)
@@ -116,6 +117,7 @@ func run() error {
 	}
 	oauthGateway := oauthflow.NewGateway(amocrmclient.NewOAuthClient(externalHTTPClient))
 	tokenProvider := oauthflow.NewTokenProvider(pool, keyRing, oauthGateway)
+	go tokenProvider.RunRefreshRecovery(ctx, logger, true)
 	amocrmAPI, err := amocrmclient.NewClientWithLimits(externalHTTPClient, tokenProvider, outboundBudget(cfg.AmoCRMBudget))
 	if err != nil {
 		return err
@@ -152,7 +154,9 @@ func run() error {
 		"webhook.reconcile":     reconcileHandler,
 		widgetapi.PingJobType:   widgetapi.PingJobHandler(widgetExecutionStore),
 	}
-	handlers[oauthflow.DisconnectJobType] = oauthflow.NewDisconnectJobHandler(oauthflow.NewStore(pool, keyRing), oauthGateway, amocrmAPI)
+	disconnectTokens := oauthflow.NewTokenProvider(pool, keyRing, oauthGateway)
+	handlers[oauthflow.DisconnectJobType] = oauthflow.NewDisconnectHandlerWithProvider(oauthflow.NewStore(pool, keyRing), oauthGateway, disconnectTokens, amocrmAPI)
+	go disconnectTokens.RunRefreshRecovery(ctx, logger, false)
 	observers := map[string]jobs.FailureObserver{
 		oauthflow.DisconnectJobType: oauthflow.DisconnectFailure,
 		"webhook.parse":             webhook.JobFailureObserver(webhookStore),
@@ -192,6 +196,8 @@ func run() error {
 		if err != nil {
 			return err
 		}
+		corelifecycle.NewStore(pool).MonitorInventory(ctx, catalog, registry, logger)
+		go corelifecycle.NewStore(pool).RunPositionSync(ctx, catalog, logger)
 		go corelifecycle.NewStore(pool).RunCatalogSync(ctx, catalog, logger)
 		installerEmail, err := corelifecycle.NewInstallerEmailSync(corelifecycle.NewStore(pool), amocrmAPI, origin, os.Getenv("PLATFORM_CORE_IDENTITY_DIR"))
 		if err != nil {

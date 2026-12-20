@@ -26,12 +26,12 @@ than dropping tables manually.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `WIDGET_INTEGRATION_RATE_PER_SECOND` | 150 | Shared widget requests per integration per API process |
+| `WIDGET_INTEGRATION_RATE_PER_SECOND` | 150 | Requests per class per integration per API process |
 | `WIDGET_INTEGRATION_BURST` | 200 | Maximum initial/refilled integration burst |
-| `WIDGET_INSTALLATION_RATE_PER_SECOND` | 15 | Shared widget requests per installation per API process |
+| `WIDGET_INSTALLATION_RATE_PER_SECOND` | 15 | Requests per class per installation per API process |
 | `WIDGET_INSTALLATION_BURST` | 20 | Installation burst |
 | `WIDGET_LIMITER_INACTIVE_TTL` | 10m | Idle bucket lifetime; must cover full burst refill |
-| `WIDGET_LIMITER_MAX_ENTRIES` | 10000 | Maximum entries in each of the two caches |
+| `WIDGET_LIMITER_MAX_ENTRIES` | 10000 | Maximum entries per cache, two caches per class |
 | `WORKER_INTEGRATION_CONCURRENCY` | 2 | Cluster-wide live processing leases per integration; same cap for the separate platform lane |
 | `WORKER_CONCURRENCY` | 4 | Local execution slots per worker process |
 
@@ -43,8 +43,16 @@ Explicit environment values override the defaults. Check both rates and bursts
 in the running API container after recreation. To roll back the rate change,
 set the previous rates explicitly and recreate the Core API container.
 
-Connection, activation, access proof, account license, usage, bootstrap, ping,
-product actions, rule configuration and job polling share these limits.
+Core API applies these values independently to three classes. GET connection
+uses one budget, GET activation another, and POST activation shares the third
+with license, proof, usage, bootstrap, ping and product actions. A card can
+issue both reads together without draining the write budget. With the defaults,
+each class admits 15 requests/s and a burst of 20 per installation. Combined
+capacity across all three classes is up to 45 requests/s and a burst of 60 per
+installation, subject to per-integration limits. A single class still has its
+own ceiling. Confirmed revocations use the same route budget before JTI
+consumption. The separate outbound amoCRM budgets are unchanged.
+See [widget recovery](widget-recovery.md) for admission and monitoring.
 Multiple accounts of one integration share its integration budget. A denied
 request spends neither token bucket and does not consume its
 disposable JWT or idempotency key. Respect `Retry-After` on HTTP 429. If the JWT
@@ -63,6 +71,9 @@ worker concurrency above 2 does not increase that integration's throughput.
 Raising the cap trades reserved capacity for higher single-integration throughput.
 
 ## Metrics and diagnosis
+
+Connection and activation GET counters have the prefixes `connection_` and
+`activation_`. The unprefixed counters cover the third class.
 
 - `amocrm_widget_limit_decisions_total{scope,outcome}` shows accepted and denied
   budget decisions. Rejections in both tenant budgets increment both scope

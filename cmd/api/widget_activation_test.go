@@ -238,3 +238,75 @@ func TestWidgetActivationEpisodeRetryAndLostResponse(t *testing.T) {
 	checkAccessTest(t, err)
 	request(http.MethodPost, legacy, http.StatusConflict)
 }
+
+func TestConnectionAdmissionAndRecovery(t *testing.T) {
+	ctx := t.Context()
+	pool := testkit.Postgres(t)
+	testkit.Reset(t, pool)
+	keys, err := cryptox.NewKeyRing(map[int][]byte{1: bytes.Repeat([]byte{6}, 32)}, 1)
+	checkAccessTest(t, err)
+	oauthStore := oauth.NewStore(pool, keys)
+	pilot := newAccessPilot(t, ctx, oauthStore, "rkrs_compact_fields", proofTestAccount)
+	manifest, err := json.Marshal(wire.Manifest{Version: 1, Integrations: []wire.Mapping{{
+		Integration: pilot.integration.ID, ProductCode: pilot.product, Accounts: []string{pilot.selector()},
+	}}})
+	checkAccessTest(t, err)
+	journal := corelifecycle.NewStore(pool)
+	checkAccessTest(t, journal.Bootstrap(ctx, manifest))
+	pilot.save(t, ctx, oauthStore)
+
+	auth, err := widgetauth.NewAuthenticator(widgetauth.NewStatusStore(pool), keys)
+	checkAccessTest(t, err)
+	limiter, err := widgetlimit.New(widgetlimit.Config{
+		IntegrationRate: 100, IntegrationBurst: 100, InstallationRate: 100, InstallationBurst: 100,
+		InactiveTTL: time.Minute, MaxEntries: 16,
+	}, nil)
+	checkAccessTest(t, err)
+
+	router := chi.NewRouter()
+	registerWidgetConnection(router, journal, auth, limiter)
+	call := func(jti string, want int, revoked bool) {
+		t.Helper()
+		req := httptest.NewRequest("GET", "/api/v1/widget/connection", nil)
+		for k, v := range pilot.sdk(t, jti) {
+			req.Header.Set(k, v)
+		}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		if w.Code != want || strings.Contains(w.Body.String(), "oauth_revoked") != revoked {
+			t.Fatalf("got %d %s", w.Code, w.Body)
+		}
+	}
+	jti := uuid.NewString()
+	call(jti, 204, false)
+	call(jti, 401, false)
+	for _, state := range []string{"pending", "authorizing"} {
+		_, err = pool.Exec(ctx, "UPDATE installations SET status=$2 WHERE id=$1", pilot.installation, state)
+		checkAccessTest(t, err)
+		call(uuid.NewString(), 401, false)
+	}
+	_, err = pool.Exec(ctx, "UPDATE installations SET status='reauth_required',updated_at=now() WHERE id=$1", pilot.installation)
+	checkAccessTest(t, err)
+	call(uuid.NewString(), 401, false)
+	_, err = pool.Exec(ctx, `INSERT INTO platform_lifecycle_diagnostic_ledger(event_id,installation_id,check_id,kind,body) VALUES(gen_random_uuid(),$1,gen_random_uuid(),'disconnect_oauth_revoked','{}')`, pilot.installation)
+	checkAccessTest(t, err)
+	jti = uuid.NewString()
+	call(jti, 401, true)
+	call(jti, 401, false)
+	low, err := widgetlimit.New(widgetlimit.Config{IntegrationRate: 1, IntegrationBurst: 1, InstallationRate: 0.01, InstallationBurst: 1, InactiveTTL: time.Hour, MaxEntries: 8}, nil)
+	checkAccessTest(t, err)
+	original := router
+	router = chi.NewRouter()
+	registerWidgetConnection(router, journal, auth, low)
+	call(uuid.NewString(), 401, true)
+	rejected := uuid.NewString()
+	call(rejected, 429, false)
+	var spent bool
+	checkAccessTest(t, pool.QueryRow(ctx, "SELECT EXISTS(SELECT FROM used_widget_tokens WHERE jti=$1)", rejected).Scan(&spent))
+	if spent {
+		t.Fatal("limited revoked request consumed JTI")
+	}
+	router = original
+	pilot.save(t, ctx, oauthStore)
+	call(uuid.NewString(), 204, false)
+}

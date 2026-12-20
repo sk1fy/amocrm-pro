@@ -36,6 +36,9 @@ func main() {
 }
 
 func run(args []string, input io.Reader, output io.Writer) error {
+	if len(args) > 0 && args[0] == "recover-widgets" {
+		return recoverWidgets(args[1:], input, output)
+	}
 	command, err := parseCommand(args, input)
 	if err != nil {
 		return err
@@ -171,6 +174,7 @@ func stringsTrimLineEnding(raw []byte) []byte {
 	}
 	return raw
 }
+
 func csv(value string) []string {
 	result := []string{}
 	for _, part := range strings.Split(value, ",") {

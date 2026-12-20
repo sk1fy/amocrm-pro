@@ -2,11 +2,11 @@ package main
 
 import (
 	"context"
-	"github.com/sk1fy/amocrm-pro/internal/buildinfo"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 
 	"github.com/go-chi/chi/v5"
@@ -15,6 +15,7 @@ import (
 	"github.com/sk1fy/amocrm-pro/internal/admincommand"
 	"github.com/sk1fy/amocrm-pro/internal/adminread"
 	"github.com/sk1fy/amocrm-pro/internal/apicontract"
+	"github.com/sk1fy/amocrm-pro/internal/buildinfo"
 	"github.com/sk1fy/amocrm-pro/internal/componentruntime"
 	"github.com/sk1fy/amocrm-pro/internal/corelifecycle"
 	"github.com/sk1fy/amocrm-pro/internal/installations"
@@ -192,18 +193,31 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	widgetLimiter, err := widgetlimit.New(widgetlimit.Config{
+	widgetBudget := widgetlimit.Config{
 		IntegrationRate: cfg.WidgetIntegrationRate, IntegrationBurst: cfg.WidgetIntegrationBurst,
 		InstallationRate: cfg.WidgetInstallationRate, InstallationBurst: cfg.WidgetInstallationBurst,
 		InactiveTTL: cfg.WidgetLimiterInactiveTTL, MaxEntries: cfg.WidgetLimiterMaxEntries,
-	}, registry)
+	}
+	// Preserve the existing per-class ceilings. Opening a card typically
+	// spends one connection and one activation check in quick succession.
+	widgetLimiter, err := widgetlimit.New(widgetBudget, registry)
+	if err != nil {
+		return err
+	}
+	connectionLimiter, err := widgetlimit.New(widgetBudget, prometheus.WrapRegistererWithPrefix("connection_", registry))
+	if err != nil {
+		return err
+	}
+	activationLimiter, err := widgetlimit.New(widgetBudget, prometheus.WrapRegistererWithPrefix("activation_", registry))
 	if err != nil {
 		return err
 	}
 	widgetLimitContext, stopWidgetLimiter := context.WithCancel(ctx)
-	widgetLimitDone := make(chan struct{})
-	go func() { defer close(widgetLimitDone); widgetLimiter.Run(widgetLimitContext) }()
-	defer func() { stopWidgetLimiter(); <-widgetLimitDone }()
+	var sweeps sync.WaitGroup
+	for _, lim := range []*widgetlimit.Limiter{widgetLimiter, connectionLimiter, activationLimiter} {
+		sweeps.Go(func() { lim.Run(widgetLimitContext) })
+	}
+	defer func() { stopWidgetLimiter(); sweeps.Wait() }()
 	widgetActionStore := widgetapi.NewActionStore(pool, jobStore)
 	widgetHandler := widgetapi.NewHandler(jobStore, widgetActionStore)
 	leadStatusModule := leadstatus.NewModule(pool, jobStore)
@@ -212,7 +226,7 @@ func run() error {
 	router := chi.NewRouter()
 	router.Use(httpmiddleware.RequestID)
 	router.Use(httpmiddleware.Recover(logger))
-	router.Use(httpmiddleware.AccessLog(logger))
+	router.Use(httpmiddleware.WidgetAccessLog(ctx, logger, registry))
 	httpserver.RegisterPublicSystemRoutes(router)
 	router.Method(apicontract.CompanyCabinetActivation.Method, apicontract.CompanyCabinetActivation.Path,
 		companyCabinetActivation(func(ctx context.Context) (bool, error) {
@@ -238,7 +252,29 @@ func run() error {
 	var activation *corelifecycle.ActivationClient
 	var catalog *corelifecycle.CatalogClient
 	lifecycleStore := corelifecycle.NewStore(pool)
-	registerWidgetConnection(router, lifecycleStore, widgetAuthenticator, widgetLimiter)
+	statusAuth, err := widgetauth.NewAuthenticator(widgetauth.NewStatusStore(pool), keyRing, widgetauth.WithLeeway(cfg.WidgetJWTLeeway), widgetauth.WithMaxLifetime(cfg.WidgetJWTMaxLifetime), widgetauth.WithLogger(logger))
+	if err != nil {
+		return err
+	}
+	// Installation requests can precede the OAuth callback. Keep the
+	// signature, replay and exact issuer checks on every actual request.
+	activationCORS := widgetcors.Middleware(amoCRMConnectionOrigins{})
+	licenseCORS := widgetcors.MethodMiddleware(amoCRMConnectionOrigins{}, http.MethodPost)
+	licenseRoute := func(consume bool, h http.Handler) http.Handler {
+		return protectWidgetRoute(widgetAuthenticator, widgetLimiter, licenseCORS, consume, h)
+	}
+	statusRoute := func(consume bool, handler http.Handler) http.Handler {
+		read := protectWidgetRoute(statusAuth, activationLimiter, activationCORS, consume, handler)
+		write := protectWidgetRoute(statusAuth, widgetLimiter, activationCORS, consume, handler)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet {
+				read.ServeHTTP(w, r)
+				return
+			}
+			write.ServeHTTP(w, r)
+		})
+	}
+	registerWidgetConnection(router, lifecycleStore, statusAuth, connectionLimiter)
 	if origin := os.Getenv("PLATFORM_ACTIVATION_ORIGIN"); origin != "" {
 		activation, err = corelifecycle.NewActivationClient(origin, os.Getenv("PLATFORM_CORE_IDENTITY_DIR"))
 		if err != nil {
@@ -256,10 +292,13 @@ func run() error {
 		}
 		defer accountLicense.Close()
 		oauthStore.SetInstallPolicy(catalog.AllowsNewInstallation)
-		crm := amocrmclient.NewClient(externalHTTPClient, oauthflow.NewTokenProvider(pool, keyRing, oauthGateway))
-		registerWidgetActivation(router, lifecycleStore, crm, activation, widgetRoute, widgetCORSMiddleware)
+		provider := oauthflow.NewTokenProvider(pool, keyRing, oauthGateway)
+		go provider.RunRefreshRecovery(ctx, logger, false)
+		crm := amocrmclient.NewClient(externalHTTPClient, provider)
+		crm.SetMetrics(amocrmclient.NewMetrics(registry))
+		registerWidgetActivation(router, lifecycleStore, crm, activation, statusRoute, activationCORS)
 		registerWidgetUsage(router, widgetusage.NewStore(pool), lifecycleStore.AccessProofScope, activation, widgetRoute, widgetCORSMiddleware)
-		registerWidgetAccountLicense(router, lifecycleStore, accountLicense.Report, widgetRoute, widgetCORSMiddleware)
+		registerWidgetAccountLicense(router, lifecycleStore, accountLicense.Report, licenseRoute, licenseCORS)
 	}
 	workRoute := func(consume bool, next http.Handler) http.Handler {
 		return widgetRoute(consume, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -270,10 +309,12 @@ func run() error {
 			}
 			allowed, err := lifecycleStore.CanUseWidget(r.Context(), p, catalog, activation)
 			if err != nil {
+				httpmiddleware.WidgetReason(w, "work_activation_lookup")
 				platformaccess.WriteError(w, r.Context(), http.StatusServiceUnavailable, "activation_unavailable", 0)
 				return
 			}
 			if !allowed {
+				httpmiddleware.WidgetReason(w, "work_activation_required")
 				platformaccess.WriteError(w, r.Context(), http.StatusForbidden, "activation_required", 0)
 				return
 			}

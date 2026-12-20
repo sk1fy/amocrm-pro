@@ -4,6 +4,7 @@
 - [`activity-mvp-registration.md`](activity-mvp-registration.md) — регистрация MVP Activity, связь OAuth/установки и проверка сотрудника.
 - [`admin-read-api.md`](admin-read-api.md) — optional internal admin read listener, token and actor headers.
 - [`admin-commands.md`](admin-commands.md) — команды админки, durable receipts и восстановление.
+- [`widget-recovery.md`](widget-recovery.md) — восстановление OAuth, сверка Core и Platform и диагностика ошибок виджетов.
 - [`widget-capacity.md`](widget-capacity.md) — widget API limits, fair queue rollout and capacity diagnostics.
 - [`amocrm-outbound-budget.md`](amocrm-outbound-budget.md) — исходящие лимиты amoCRM по паре и аккаунту, переопределение для аккаунта и диагностика перегрузки.
 - [`migrate-down.md`](migrate-down.md) — guarded full migration rollback.

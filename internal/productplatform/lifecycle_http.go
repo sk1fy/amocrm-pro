@@ -15,6 +15,15 @@ import (
 func LifecycleHandler(store *LifecycleStore) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case wire.LegacyCheckPath:
+			store.legacyCheck(w, r)
+			return
+		case wire.InventoryPath:
+			store.inventory(w, r)
+			return
+		case wire.PositionsPath:
+			store.positions(w, r)
+			return
 		case wire.DiagnosticsPath:
 			store.diagnostic(w, r)
 			return
@@ -54,7 +63,15 @@ func LifecycleHandler(store *LifecycleStore) http.Handler {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), lifecycleTimeout)
 		defer cancel()
-		receipt, err := store.Record(ctx, raw)
+		var product string
+		if r.URL.Path == wire.GuardedEventsPath {
+			product = r.Header.Get("X-Recovery-Product")
+			if !wire.RecoveryProduct(product) {
+				w.WriteHeader(400)
+				return
+			}
+		}
+		receipt, err := store.record(ctx, raw, product)
 		switch {
 		case errors.Is(err, ErrEventScope):
 			lifecycleHTTPError(w, http.StatusNotFound, "scope_unmapped")

@@ -1,5 +1,5 @@
 // Package widgetlimit bounds authenticated widget traffic per API process.
-// Buckets use verified identities and are shared across all widget endpoints.
+// Buckets use verified identities and are shared within each route class.
 package widgetlimit
 
 import (
@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/sk1fy/amocrm-pro/internal/transport/httpmiddleware"
 	"github.com/sk1fy/amocrm-pro/internal/widgetauth"
 )
 
@@ -155,13 +156,7 @@ func (l *Limiter) Middleware(next http.Handler) http.Handler {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		allowed, retry := l.allow(principal.IntegrationID, principal.InstallationID)
-		if !allowed {
-			w.Header().Set("Retry-After", strconv.FormatInt(max(1, int64(math.Ceil(retry.Seconds()))), 10))
-			w.Header().Set("Cache-Control", "no-store")
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusTooManyRequests)
-			_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": "rate_limited"}})
+		if !l.Admit(w, principal) {
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -205,4 +200,19 @@ func (l *Limiter) evictLocked(now time.Time) {
 func (l *Limiter) updateEntries() {
 	l.entries.WithLabelValues("integration").Set(float64(len(l.integrations)))
 	l.entries.WithLabelValues("installation").Set(float64(len(l.installations)))
+}
+
+// Admit shares one budget across active and confirmed revoked tokens.
+func (l *Limiter) Admit(w http.ResponseWriter, principal widgetauth.Principal) bool {
+	httpmiddleware.VerifiedWidget(w, principal.AccountID, principal.IntegrationID, principal.InstallationID, principal.Product)
+	allowed, retry := l.allow(principal.IntegrationID, principal.InstallationID)
+	if !allowed {
+		w.Header().Set("Retry-After", strconv.FormatInt(max(1, int64(math.Ceil(retry.Seconds()))), 10))
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": "rate_limited"}})
+		return false
+	}
+	return true
 }

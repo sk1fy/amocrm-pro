@@ -14,8 +14,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/sk1fy/amocrm-pro/internal/corelifecycle"
 	"github.com/sk1fy/amocrm-pro/internal/integration/amocrm"
+	"github.com/sk1fy/amocrm-pro/internal/oauth"
 	"github.com/sk1fy/amocrm-pro/internal/platformaccess"
 	wire "github.com/sk1fy/amocrm-pro/internal/platformlifecycle"
+	"github.com/sk1fy/amocrm-pro/internal/transport/httpmiddleware"
 	"github.com/sk1fy/amocrm-pro/internal/widgetauth"
 )
 
@@ -47,10 +49,17 @@ type activationResponse struct {
 func registerWidgetActivation(router chi.Router, store *corelifecycle.Store, crm activationProfileSource, client activationApplier,
 	protect func(bool, http.Handler) http.Handler, cors func(http.Handler) http.Handler,
 ) {
+	var checks activationReads
 	handler := protect(true, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		fail := func(status int, code string) { platformaccess.WriteError(w, r.Context(), status, code, 0) }
-		temporary := func(code string) { platformaccess.WriteError(w, r.Context(), http.StatusServiceUnavailable, code, 2) }
+		fail := func(status int, code string) {
+			httpmiddleware.WidgetReason(w, code)
+			platformaccess.WriteError(w, r.Context(), status, code, 0)
+		}
+		temporary := func(code string) {
+			httpmiddleware.WidgetReason(w, code)
+			platformaccess.WriteError(w, r.Context(), http.StatusServiceUnavailable, code, 2)
+		}
 		var input struct {
 			Episode string `json:"episode"`
 			Promo   string `json:"promo_code"`
@@ -81,6 +90,7 @@ func registerWidgetActivation(router chi.Router, store *corelifecycle.Store, crm
 			return
 		}
 		if err != nil {
+			httpmiddleware.WidgetReason(w, "activation_policy_lookup")
 			fail(http.StatusServiceUnavailable, "unavailable")
 			return
 		}
@@ -110,6 +120,7 @@ func registerWidgetActivation(router chi.Router, store *corelifecycle.Store, crm
 		if changedScope && r.Method == http.MethodPost && input.Episode == "" {
 			seen, readErr := store.HasActivationRead(r.Context(), request.Scope, principal.UserID)
 			if readErr != nil {
+				httpmiddleware.WidgetReason(w, "activation_read_lookup")
 				temporary("unavailable")
 				return
 			}
@@ -118,7 +129,12 @@ func registerWidgetActivation(router chi.Router, store *corelifecycle.Store, crm
 				return
 			}
 		}
-		result, err := client.Apply(r.Context(), request)
+		var result wire.ActivationResult
+		if r.Method == http.MethodGet {
+			result, err = checks.status(r.Context(), client, request)
+		} else {
+			result, err = client.Apply(r.Context(), request)
+		}
 		if errors.Is(err, corelifecycle.ErrWidgetBlocked) {
 			fail(http.StatusForbidden, "permission_denied")
 			return
@@ -133,6 +149,7 @@ func registerWidgetActivation(router chi.Router, store *corelifecycle.Store, crm
 			return
 		}
 		if err != nil {
+			httpmiddleware.WidgetReason(w, "platform_activation_read")
 			temporary("unavailable")
 			return
 		}
@@ -142,6 +159,7 @@ func registerWidgetActivation(router chi.Router, store *corelifecycle.Store, crm
 					fail(http.StatusConflict, "activation_changed")
 					return
 				}
+				httpmiddleware.WidgetReason(w, "activation_confirmation")
 				temporary("unavailable")
 				return
 			}
@@ -152,11 +170,14 @@ func registerWidgetActivation(router chi.Router, store *corelifecycle.Store, crm
 			return
 		}
 		var profile amocrm.ActivationProfile
-		if !result.Activated || !formName {
+		if r.Method == http.MethodGet {
+			profile, err = checks.profile(r.Context(), crm, request.Scope, principal.UserID, !formName)
+		} else if !result.Activated || !formName {
 			profile, err = crm.WidgetActivationProfile(r.Context(), principal.InstallationID, principal.UserID, !formName)
 		}
 		if err != nil {
-			temporary("activation_profile_unavailable")
+			httpmiddleware.WidgetReason(w, profileFailure(err))
+			platformaccess.WriteError(w, r.Context(), 503, "activation_profile_unavailable", 2)
 			return
 		}
 		if r.Method == http.MethodGet {
@@ -167,6 +188,7 @@ func registerWidgetActivation(router chi.Router, store *corelifecycle.Store, crm
 					return
 				}
 				if err != nil {
+					httpmiddleware.WidgetReason(w, "activation_read_save")
 					temporary("unavailable")
 					return
 				}
@@ -197,6 +219,7 @@ func registerWidgetActivation(router chi.Router, store *corelifecycle.Store, crm
 			return
 		}
 		if err != nil || !result.Activated {
+			httpmiddleware.WidgetReason(w, "platform_activation_write")
 			temporary("unavailable")
 			return
 		}
@@ -210,4 +233,27 @@ func registerWidgetActivation(router chi.Router, store *corelifecycle.Store, crm
 func validActivationName(name string) bool {
 	return name != "" && utf8.ValidString(name) && utf8.RuneCountInString(name) <= 512 &&
 		strings.IndexFunc(name, unicode.IsControl) == -1
+}
+
+func profileFailure(err error) string {
+	var api *amocrm.APIError
+	var failure *oauth.OAuthFailure
+	switch {
+	case errors.Is(err, oauth.ErrRefreshOutcomeUnknown):
+		return "refresh_uncertain"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "profile_timeout"
+	case errors.Is(err, context.Canceled):
+		return "profile_cancelled"
+	case errors.As(err, &failure):
+		return "oauth_refresh_failed"
+	case errors.Is(err, amocrm.ErrOverloaded):
+		return "outbound_budget"
+	case errors.As(err, &api) && api.StatusCode == 429:
+		return "provider_rate_limited"
+	case errors.Is(err, amocrm.ErrIncompleteResponse):
+		return "profile_incomplete"
+	default:
+		return "profile_unavailable"
+	}
 }
