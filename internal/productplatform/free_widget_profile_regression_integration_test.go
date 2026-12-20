@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http/httptest"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -205,6 +207,98 @@ func TestFreeWidgetProfileReinstallStatusAndUsageRegression(t *testing.T) {
 		mustManager(t, err)
 	}
 	defer clear()
+
+	t.Run("repair_rejects_future_inbox", func(t *testing.T) {
+		f := newFreeProfileRegressionFixture(t, owner, jobs, clear)
+		f.record(wire.Installed, 1, f.now)
+		missing := f.rawEvent(wire.Reauthorized, 1, f.now.Add(time.Second))
+		f.record(wire.Reauthorized, 1, f.now.Add(2*time.Second))
+		if _, err := f.lifecycle.record(ctx, missing, "rkrs_compact_fields"); !errors.Is(err, ErrEventConflict) {
+			t.Fatalf("recovery admitted future event: %v", err)
+		}
+		r := httptest.NewRequest("POST", wire.PositionsPath, strings.NewReader(mustJSONString(t, []uuid.UUID{f.installation})))
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		LifecycleHandler(f.lifecycle).ServeHTTP(w, r)
+		var positions []wire.Position
+		mustManager(t, json.Unmarshal(w.Body.Bytes(), &positions))
+		if len(positions) != 1 || !positions[0].Pending || positions[0].Sequence != 1 {
+			t.Fatalf("unreported future event %+v", positions)
+		}
+	})
+
+	t.Run("positions_and_warm_cache_respect_current_policy", func(t *testing.T) {
+		f := newFreeProfileRegressionFixture(t, owner, jobs, clear)
+		raw := f.record(wire.Installed, 1, f.now)
+		var ev wire.Event
+		mustManager(t, json.Unmarshal(raw, &ev))
+		inventory := httptest.NewRecorder()
+		LifecycleHandler(f.lifecycle).ServeHTTP(inventory, httptest.NewRequest("GET", wire.InventoryPath+"?after="+uuid.Nil.String(), nil))
+		var observed []uuid.UUID
+		mustManager(t, json.Unmarshal(inventory.Body.Bytes(), &observed))
+		if len(observed) != 1 || observed[0] != f.installation {
+			t.Fatalf("inventory %+v", observed)
+		}
+		ids := []uuid.UUID{uuid.New(), f.installation}
+		r := httptest.NewRequest("POST", wire.PositionsPath, strings.NewReader(mustJSONString(t, ids)))
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		LifecycleHandler(f.lifecycle).ServeHTTP(w, r)
+		var pos []wire.Position
+		if w.Code != 200 {
+			t.Fatalf("positions: %d", w.Code)
+		}
+		mustManager(t, json.Unmarshal(w.Body.Bytes(), &pos))
+		if len(pos) != 2 || pos[0].Installation != ids[0] || pos[0].Sequence != 0 || pos[1].Last != ev.ID || pos[1].Pending {
+			t.Fatalf("unexpected positions %+v", pos)
+		}
+		scope := wire.ActivationScope{Installation: f.installation, Integration: f.integration, Account: f.amoAccount, Generation: 1, AuthorizationSequence: 1}
+		_, err := f.lifecycle.storeActivation(ctx, wire.ActivationRequest{Scope: scope, Contact: &wire.ActivationContact{Name: "Fixture", Phone: "+79991112233", UserID: 2, Consent: wire.ContactConsent}})
+		mustManager(t, err)
+		for range 2 {
+			got, err := f.lifecycle.readActivation(ctx, scope)
+			if err != nil || !got.Activated {
+				t.Fatalf("read: %+v %v", got, err)
+			}
+		}
+		_, err = owner.Exec(ctx, "UPDATE platform_manager.account_profiles SET classification='Запрет работы' WHERE account_id=$1", f.accountID)
+		mustManager(t, err)
+		if _, err = f.lifecycle.readActivation(ctx, scope); !errors.Is(err, errWidgetBlocked) {
+			t.Fatalf("warm cache bypassed policy: %v", err)
+		}
+	})
+
+	t.Run("activation point lookup agrees with directory on inventory changes", func(t *testing.T) {
+		f := newFreeProfileRegressionFixture(t, owner, jobs, clear)
+		f.record(wire.Installed, 1, f.now)
+		scope := wire.ActivationScope{Installation: f.installation, Integration: f.integration, Account: f.amoAccount, Generation: 1, AuthorizationSequence: 1}
+		for _, tc := range []struct {
+			sequence int
+			current  bool
+			state    string
+			want     bool
+		}{
+			{0, false, "disabled", true}, // stale inventory
+			{1, false, "authorized", false},
+			{1, true, "reauth_required", false},
+			{2, true, "unknown", false},
+			{2, true, "authorized", true},
+		} {
+			_, err := owner.Exec(ctx, `INSERT INTO platform_manager.core_inventory
+				(installation_id,account_id,integration_id,product_id,registered_at,observed_at,current,lifecycle_sequence,observation_only,auth_state)
+				VALUES ($1,$2,$3,$4,now(),now(),$5,$6,false,$7)
+				ON CONFLICT (installation_id) DO UPDATE SET current=excluded.current,
+				lifecycle_sequence=excluded.lifecycle_sequence,auth_state=excluded.auth_state`,
+				f.installation, f.accountID, f.integration, f.productID, tc.current, tc.sequence, tc.state)
+			mustManager(t, err)
+			var eligible bool
+			mustManager(t, owner.QueryRow(ctx, `SELECT eligible FROM platform_manager.free_widget_access WHERE installation_id=$1`, f.installation).Scan(&eligible))
+			_, err = f.lifecycle.readActivation(ctx, scope)
+			if eligible != tc.want || (err == nil) != eligible || (!eligible && !errors.Is(err, errWidgetBlocked)) {
+				t.Fatalf("inventory %+v: directory=%v, point lookup error=%v", tc, eligible, err)
+			}
+		}
+	})
 
 	t.Run("reinstall_counts_are_unique_and_ignore_reauth_and_duplicates", func(t *testing.T) {
 		f := newFreeProfileRegressionFixture(t, owner, jobs, clear)

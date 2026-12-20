@@ -135,3 +135,61 @@ groups:
             95-й перцентиль времени ответа admin-api превышает 1 секунду в
             течение 10 минут. Проверьте admin DB и Core admin backend.
             Дашборд «Статус системы».
+
+  - name: widgets.recovery
+    rules:
+      - alert: WidgetRefreshStalled
+        expr: amocrm_widget_installations{reason="abandoned_refresh"} > 0
+        for: 3m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Widget OAuth recovery stalled for {{ $labels.product }}"
+      - alert: WidgetLifecycleBehind
+        expr: amocrm_widget_installations{reason="position_drift"} > 0
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Check Core and Platform lifecycle deliveries for {{ $labels.product }}"
+      - alert: WidgetRepeatedFailures
+        expr: sum by (route, product, reason, status) (increase(amocrm_widget_failures_total{status=~"401|403|429|503"}[5m])) > 100
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Repeated {{ $labels.status }} on {{ $labels.route }} ({{ $labels.reason }})"
+      - alert: WidgetHealthSampleStale
+        expr: time() - amocrm_widget_health_last_success_seconds > 300
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Widget health sampler stopped"
+      - alert: WidgetProfileRetryLoop
+        expr: sum by (product, reason) (increase(amocrm_widget_failures_total{status="503",reason=~"profile_.*|oauth_refresh_failed|refresh_uncertain|provider_rate_limited|outbound_budget"}[5m])) >= 4
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Widget profile lookup repeatedly fails for {{ $labels.product }} ({{ $labels.reason }})"
+      - alert: WidgetSuccessfulReadBurst
+        expr: sum by (product, route) (increase(amocrm_widget_success_bursts_total[5m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Repeated successful checks on {{ $labels.route }} for {{ $labels.product }}"
+      - alert: WidgetInventoryMismatch
+        expr: amocrm_widget_platform_only > 0 or amocrm_widget_installations{reason=~"missing_cursor|legacy_pending"} > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Unresolved widget inventory or staged import"
+      - alert: WidgetInventoryStale
+        expr: time() - amocrm_widget_inventory_last_success_seconds > 900
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Widget inventory has not completed in 15 minutes"

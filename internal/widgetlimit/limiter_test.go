@@ -177,3 +177,29 @@ func TestConfigurationRejectsUnsafeRatesAndEarlyEviction(t *testing.T) {
 		}
 	}
 }
+
+func TestPairedCardReadsPreserveWriteCapacity(t *testing.T) {
+	now := time.Now()
+	newBudget := func() *Limiter {
+		l, err := newLimiter(Config{IntegrationRate: 150, IntegrationBurst: 200, InstallationRate: 15, InstallationBurst: 20, InactiveTTL: time.Minute, MaxEntries: 100}, nil, func() time.Time { return now })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l
+	}
+	connection, activation, write := newBudget(), newBudget(), newBudget()
+	i, a := uuid.New(), uuid.New()
+	for range 20 {
+		for _, l := range []*Limiter{connection, activation} {
+			if ok, _ := l.allow(i, a); !ok {
+				t.Fatal("paired read denied")
+			}
+		}
+	}
+	if ok, retry := connection.allow(i, a); ok || retry <= 0 {
+		t.Fatal("missing read cap")
+	}
+	if ok, _ := write.allow(i, a); !ok {
+		t.Fatal("reads drained writes")
+	}
+}

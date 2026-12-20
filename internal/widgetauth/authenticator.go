@@ -15,7 +15,6 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
-
 	"github.com/sk1fy/amocrm-pro/internal/platform/cryptox"
 )
 
@@ -180,7 +179,8 @@ func (a *Authenticator) Verify(ctx context.Context, rawToken string) (Principal,
 		return Principal{}, failure
 	}
 
-	return Principal{
+	principal := Principal{
+		Product:          material.product,
 		IntegrationID:    material.IntegrationID,
 		InstallationID:   material.InstallationID,
 		AccountID:        claims.AccountID,
@@ -192,7 +192,11 @@ func (a *Authenticator) Verify(ctx context.Context, rawToken string) (Principal,
 		TokenClockLeeway: a.leeway,
 		TokenRetainUntil: claims.ExpiresAt.Time.UTC().Add(a.leeway),
 		TokenExpiresAt:   claims.ExpiresAt.Time.UTC(),
-	}, nil
+	}
+	if err := material.denial(principal.UsedToken()); err != nil {
+		return Principal{}, err
+	}
+	return principal, nil
 }
 
 // Authenticate validates rawToken and atomically consumes its jti. A principal

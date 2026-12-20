@@ -54,7 +54,8 @@ func Recover(logger *slog.Logger) func(http.Handler) http.Handler {
 	}
 }
 
-func AccessLog(logger *slog.Logger) func(http.Handler) http.Handler {
+func AccessLog(logger *slog.Logger) func(http.Handler) http.Handler { return accessLog(logger, nil) }
+func accessLog(logger *slog.Logger, counts *widgetMonitor) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			started := time.Now()
@@ -64,7 +65,15 @@ func AccessLog(logger *slog.Logger) func(http.Handler) http.Handler {
 			if route == "" {
 				route = "unmatched"
 			}
-			logger.Info("http request",
+			entry := logger
+			if counts != nil {
+				if response.status >= 200 && response.status < 300 {
+					counts.observeSuccess(response, route, r.Method, started)
+				} else {
+					entry = response.recordWidgetFailure(route, counts.failures, logger)
+				}
+			}
+			entry.Info("http request",
 				"request_id", RequestIDFromContext(r.Context()),
 				"method", r.Method,
 				"route", route,
@@ -77,6 +86,7 @@ func AccessLog(logger *slog.Logger) func(http.Handler) http.Handler {
 }
 
 type statusWriter struct {
+	widget widgetFacts
 	http.ResponseWriter
 	status int
 	bytes  int

@@ -29,6 +29,7 @@ func (a *Authenticator) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		rawToken, headerReason, ok := requestToken(request.Header)
 		if !ok {
+			httpmiddleware.WidgetReason(response, headerReason)
 			a.logHeaderRejection(request, headerReason)
 			unauthorized(response)
 			return
@@ -36,6 +37,7 @@ func (a *Authenticator) Middleware(next http.Handler) http.Handler {
 
 		principal, err := a.Authenticate(request.Context(), rawToken)
 		if err != nil {
+			httpmiddleware.WidgetReason(response, failureReason(err))
 			a.logAuthRejection(request, err)
 			if errors.Is(err, ErrInvalidToken) || errors.Is(err, ErrReplay) {
 				unauthorized(response)
@@ -52,9 +54,15 @@ func (a *Authenticator) Middleware(next http.Handler) http.Handler {
 // context without consuming its jti. It is only safe when the next handler
 // consumes Principal.UsedToken atomically with its durable side effect.
 func (a *Authenticator) VerificationMiddleware(next http.Handler) http.Handler {
+	return a.VerifyWithAdmission(next, nil)
+}
+
+// VerifyWithAdmission never passes a denied identity to downstream handlers.
+func (a *Authenticator) VerifyWithAdmission(next http.Handler, admit func(http.ResponseWriter, Principal) bool) http.Handler {
 	return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		rawToken, headerReason, ok := requestToken(request.Header)
 		if !ok {
+			httpmiddleware.WidgetReason(response, headerReason)
 			a.logHeaderRejection(request, headerReason)
 			unauthorized(response)
 			return
@@ -62,6 +70,12 @@ func (a *Authenticator) VerificationMiddleware(next http.Handler) http.Handler {
 
 		principal, err := a.Verify(request.Context(), rawToken)
 		if err != nil {
+			var denial *statusDenial
+			if errors.As(err, &denial) {
+				a.rejectStatus(response, request, denial, admit)
+				return
+			}
+			httpmiddleware.WidgetReason(response, failureReason(err))
 			a.logAuthRejection(request, err)
 			if errors.Is(err, ErrInvalidToken) {
 				unauthorized(response)

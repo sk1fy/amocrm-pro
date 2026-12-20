@@ -9,6 +9,7 @@ import (
 	"github.com/sk1fy/amocrm-pro/internal/apicontract"
 	"github.com/sk1fy/amocrm-pro/internal/corelifecycle"
 	"github.com/sk1fy/amocrm-pro/internal/integration/amocrm"
+	"github.com/sk1fy/amocrm-pro/internal/transport/httpmiddleware"
 	"github.com/sk1fy/amocrm-pro/internal/widgetauth"
 	"github.com/sk1fy/amocrm-pro/internal/widgetcors"
 	"github.com/sk1fy/amocrm-pro/internal/widgetlimit"
@@ -34,17 +35,28 @@ func registerWidgetConnection(router chi.Router, store *corelifecycle.Store,
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		_, err := store.AccessProofScope(r.Context(), p)
+		err := store.ConsumeConnection(r.Context(), p)
 		switch {
+		case errors.Is(err, widgetauth.ErrReplay), errors.Is(err, widgetauth.ErrInvalidToken):
+			if errors.Is(err, widgetauth.ErrReplay) {
+				httpmiddleware.WidgetReason(w, "replay")
+			}
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
 		case errors.Is(err, corelifecycle.ErrAccessProofDenied):
+			httpmiddleware.WidgetReason(w, "installation_denied")
 			w.WriteHeader(http.StatusForbidden)
+		case errors.Is(err, corelifecycle.ErrAccessProofPolicy):
+			httpmiddleware.WidgetReason(w, "policy_unavailable")
+			w.WriteHeader(http.StatusServiceUnavailable)
 		case err != nil:
+			httpmiddleware.WidgetReason(w, "connection_store")
 			w.WriteHeader(http.StatusServiceUnavailable)
 		default:
 			w.WriteHeader(http.StatusNoContent)
 		}
 	})
-	protected := protectWidgetRoute(authenticator, limiter, cors, true, handler)
+	protected := protectWidgetRoute(authenticator, limiter, cors, false, handler)
 	router.Method(route.Method, route.Path, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		protected.ServeHTTP(w, r)

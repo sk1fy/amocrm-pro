@@ -3,6 +3,8 @@ package widgetauth
 import (
 	"errors"
 	"net/http"
+
+	"github.com/sk1fy/amocrm-pro/internal/transport/httpmiddleware"
 )
 
 // ConsumptionMiddleware completes read-only authentication after verification
@@ -32,6 +34,7 @@ func ConsumptionMiddlewareWhen(authenticator *Authenticator, shouldConsume func(
 				return
 			}
 			if err := authenticator.repository.ConsumeToken(r.Context(), principal.UsedToken()); err != nil {
+				httpmiddleware.WidgetReason(w, failureReason(err))
 				authenticator.logAuthRejection(r, err)
 				if errors.Is(err, ErrReplay) {
 					unauthorized(w)

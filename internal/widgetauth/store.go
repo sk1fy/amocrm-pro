@@ -39,7 +39,7 @@ func (s *Store) FindVerificationMaterial(
 			integration.client_secret_key_version,
 			integration.redirect_uri,
 			installation.account_id,
-			installation.account_domain
+			installation.account_domain, integration.code
 		FROM integrations AS integration
 		JOIN installations AS installation
 			ON installation.integration_id = integration.id
@@ -57,7 +57,7 @@ func (s *Store) FindVerificationMaterial(
 		&material.ClientSecretKeyVersion,
 		&material.RedirectURI,
 		&material.AccountID,
-		&material.AccountDomain,
+		&material.AccountDomain, &material.product,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return VerificationMaterial{}, ErrUnknownTenant
@@ -68,14 +68,22 @@ func (s *Store) FindVerificationMaterial(
 	return material, nil
 }
 
-// ConsumeToken inserts a jti exactly once. ON CONFLICT makes replay detection
-// atomic across all API replicas without Redis.
-func (s *Store) ConsumeToken(ctx context.Context, token UsedToken) error {
-	command, err := s.pool.Exec(ctx, `
+const consumeSQL = `
 		INSERT INTO used_widget_tokens (
 			integration_id, jti, issuer, account_id, user_id, expires_at
 		) VALUES ($1, $2, $3, $4, $5, $6)
-		ON CONFLICT (integration_id, jti) DO NOTHING`,
+		ON CONFLICT (integration_id, jti) DO NOTHING`
+
+// QueueConsumption queues the same single-use insert for a batched check.
+// The caller must verify exactly one affected row and a successful commit.
+func QueueConsumption(b *pgx.Batch, t UsedToken) {
+	b.Queue(consumeSQL, t.IntegrationID, t.TokenID, t.Issuer, t.AccountID, t.UserID, t.ExpiresAt)
+}
+
+// ConsumeToken inserts a jti exactly once. ON CONFLICT makes replay detection
+// atomic across all API replicas without Redis.
+func (s *Store) ConsumeToken(ctx context.Context, token UsedToken) error {
+	command, err := s.pool.Exec(ctx, consumeSQL,
 		token.IntegrationID,
 		token.TokenID,
 		token.Issuer,

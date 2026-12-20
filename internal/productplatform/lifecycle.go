@@ -21,7 +21,8 @@ var ErrEventConflict = errors.New("Platform lifecycle event conflicts with the i
 var ErrEventScope = errors.New("Platform lifecycle event is outside the pilot scope")
 
 type LifecycleStore struct {
-	pool *pgxpool.Pool
+	contacts contactCache
+	pool     *pgxpool.Pool
 }
 
 func NewLifecycleStore(pool *pgxpool.Pool) *LifecycleStore {
@@ -36,6 +37,9 @@ type stream struct {
 }
 
 func (s *LifecycleStore) Record(ctx context.Context, raw []byte) (wire.Receipt, error) {
+	return s.record(ctx, raw, "")
+}
+func (s *LifecycleStore) record(ctx context.Context, raw []byte, product string) (wire.Receipt, error) {
 	e, err := wire.DecodeEvent(raw)
 	if err != nil {
 		return wire.Receipt{}, err
@@ -64,8 +68,13 @@ func (s *LifecycleStore) Record(ctx context.Context, raw []byte) (wire.Receipt, 
 	if err != nil {
 		return wire.Receipt{}, err
 	}
+	if product != "" {
+		if err := checkRecoveryEvent(ctx, tx, c, e, product); err != nil {
+			return wire.Receipt{}, err
+		}
+	}
 	tag, err := tx.Exec(ctx, `
-		INSERT INTO platform_lifecycle.inbox(event_id,installation_id,sequence,body)
+  INSERT INTO platform_lifecycle.inbox(event_id,installation_id,sequence,body)
 		VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING`, e.ID, e.Installation, e.Sequence, raw)
 	if err != nil {
 		return wire.Receipt{}, err
@@ -95,10 +104,17 @@ func (s *LifecycleStore) Record(ctx context.Context, raw []byte) (wire.Receipt, 
 	if err := c.drain(ctx, tx); err != nil {
 		return wire.Receipt{}, err
 	}
+	state := "recorded"
+	if product != "" {
+		if err := confirmRecoveryEvent(ctx, tx, e, product); err != nil {
+			return wire.Receipt{}, err
+		}
+		state = "applied"
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return wire.Receipt{}, err
 	}
-	return wire.Receipt{EventID: e.ID, State: "recorded"}, nil
+	return wire.Receipt{EventID: e.ID, State: state}, nil
 }
 
 func lockStream(ctx context.Context, tx pgx.Tx, id uuid.UUID) (stream, error) {

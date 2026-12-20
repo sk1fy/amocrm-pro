@@ -12,6 +12,7 @@ import (
 	"github.com/sk1fy/amocrm-pro/internal/corelifecycle"
 	"github.com/sk1fy/amocrm-pro/internal/platformaccess"
 	wire "github.com/sk1fy/amocrm-pro/internal/platformlifecycle"
+	"github.com/sk1fy/amocrm-pro/internal/transport/httpmiddleware"
 	"github.com/sk1fy/amocrm-pro/internal/widgetauth"
 )
 
@@ -52,12 +53,15 @@ func registerWidgetAccountLicense(router chi.Router, store *corelifecycle.Store,
 			platformaccess.WriteError(w, ctx, http.StatusNotFound, "account_license_unavailable", 0)
 			return
 		}
-		if err == nil {
+		if err != nil {
+			httpmiddleware.WidgetReason(w, "license_scope_lookup")
+		} else {
 			err = store.WithCurrentAuthorization(ctx, scope, func(ctx context.Context) error {
 				return report(ctx, wire.AccountLicenseRequest{Scope: scope, ReceivedAt: receivedAt, Hints: hints})
 			})
 		}
 		if err != nil {
+			httpmiddleware.WidgetReason(w, "license_report")
 			platformaccess.WriteError(w, ctx, http.StatusServiceUnavailable, "account_license_unavailable", 2)
 			return
 		}
@@ -73,6 +77,7 @@ func registerWidgetAccountLicense(router chi.Router, store *corelifecycle.Store,
 		method := r.Header.Values("Access-Control-Request-Method")
 		if len(method) != 1 || method[0] != http.MethodPost {
 			w.Header().Add("Vary", "Origin, Access-Control-Request-Method, Access-Control-Request-Headers")
+			httpmiddleware.WidgetReason(w, "preflight_method")
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}

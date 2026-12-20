@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/sk1fy/amocrm-pro/internal/transport/httpmiddleware"
 	"github.com/sk1fy/amocrm-pro/internal/widgetauth"
 )
 
@@ -45,15 +46,18 @@ func MethodMiddleware(authorizer OriginAuthorizer, methods ...string) func(http.
 
 			origin, err := widgetauth.NormalizeHTTPSOrigin(rawOrigin)
 			if err != nil || origin != rawOrigin || authorizer == nil {
+				httpmiddleware.WidgetReason(response, "origin_invalid")
 				http.Error(response, "forbidden origin", http.StatusForbidden)
 				return
 			}
 			active, err := authorizer.IsActiveOrigin(request.Context(), origin)
 			if err != nil {
+				httpmiddleware.WidgetReason(response, "origin_lookup")
 				http.Error(response, "service unavailable", http.StatusServiceUnavailable)
 				return
 			}
 			if !active {
+				httpmiddleware.WidgetReason(response, "origin_not_active")
 				http.Error(response, "forbidden origin", http.StatusForbidden)
 				return
 			}
@@ -86,6 +90,7 @@ func BindPrincipalIssuer(next http.Handler) http.Handler {
 		origin, err := widgetauth.NormalizeHTTPSOrigin(rawOrigin)
 		issuer, issuerErr := widgetauth.NormalizeHTTPSOrigin(principal.Issuer)
 		if !ok || err != nil || issuerErr != nil || origin != rawOrigin || origin != issuer {
+			httpmiddleware.WidgetReason(response, "issuer_mismatch")
 			http.Error(response, "forbidden origin", http.StatusForbidden)
 			return
 		}
@@ -98,11 +103,13 @@ func handlePreflight(response http.ResponseWriter, request *http.Request, origin
 	addVary(response.Header(), "Access-Control-Request-Headers")
 	method := request.Header.Get("Access-Control-Request-Method")
 	if !slices.Contains(methods, method) {
+		httpmiddleware.WidgetReason(response, "preflight_method")
 		http.Error(response, "invalid CORS preflight", http.StatusForbidden)
 		return
 	}
 	headers, err := parseRequestedHeaders(request.Header.Get("Access-Control-Request-Headers"))
 	if err != nil {
+		httpmiddleware.WidgetReason(response, "preflight_headers")
 		http.Error(response, "invalid CORS preflight", http.StatusForbidden)
 		return
 	}
