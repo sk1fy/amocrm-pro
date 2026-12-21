@@ -52,9 +52,10 @@ const (
 )
 
 type Error struct {
-	Code       Code          `json:"code"`
-	Message    string        `json:"message"`
-	RetryAfter time.Duration `json:"retry_after,omitempty"`
+	ProviderStatus int           `json:"-"`
+	Code           Code          `json:"code"`
+	Message        string        `json:"message"`
+	RetryAfter     time.Duration `json:"retry_after,omitempty"`
 }
 
 func (e *Error) Error() string             { return string(e.Code) + ": " + e.Message }
