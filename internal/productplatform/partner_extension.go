@@ -74,7 +74,7 @@ func extendPartnerTerm(ctx context.Context, tx pgx.Tx, p partnerRequest) error {
 	if err != nil {
 		return err
 	}
-	if len(items) != 1 {
+	if len(items) != 1 || items[0].OverLimit {
 		return errManagerNotFound
 	}
 	x := items[0]

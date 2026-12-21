@@ -10,21 +10,24 @@ import (
 
 // Use the same gate in the snapshot and inside the grant transaction.
 // An amoSTART observation must still agree with the last actual date change.
-const partnerSubscriptionJoins = `
+func partnerSubscriptionJoins(owner string) string {
+	return `
+ CROSS JOIN (SELECT ` + owner + `::uuid AS id) a_partner
  LEFT JOIN LATERAL (
    SELECT id,source,license_until,observed_at,duration_months,renewal_channel
    FROM platform_manager.account_license_history WHERE account_id=a.account_id
    ORDER BY recorded_at DESC,id DESC LIMIT 1
  ) change ON true
  LEFT JOIN LATERAL (
-   SELECT valid_until,over_limit_at FROM platform_manager.partner_subscriptions
+   SELECT partner_id,seats,valid_until,over_limit_at FROM platform_manager.partner_subscriptions
    WHERE account_id=a.account_id ORDER BY valid_until DESC,granted_at DESC LIMIT 1
  ) issued ON true
  CROSS JOIN LATERAL (
  SELECT CASE
    WHEN issued.valid_until>statement_timestamp() AND issued.valid_until >=
        ((license_terms.ends_on+1)::timestamp AT TIME ZONE 'Europe/Moscow') THEN
-     CASE WHEN issued.over_limit_at+interval '48 hours'<=statement_timestamp() THEN 'Приостановлена: превышен лимит пользователей'
+     CASE WHEN issued.partner_id<>a_partner.id THEN 'Подписка уже выдана'
+          WHEN issued.over_limit_at+interval '48 hours'<=statement_timestamp() THEN 'Приостановлена: превышен лимит пользователей'
           WHEN issued.over_limit_at IS NOT NULL THEN 'Превышен лимит пользователей'
           ELSE 'Подписка уже выдана' END
    WHEN NOT $4::boolean THEN 'Нет оплат виджетов деньгами за 2 месяца'
@@ -36,6 +39,7 @@ const partnerSubscriptionJoins = `
    WHEN (` + rosterObservationState + `)<>'fresh' OR u.active_count IS NULL OR u.active_count<1 THEN 'Нет актуального числа пользователей'
    ELSE NULL END AS reason
  ) eligibility`
+}
 
 func grantPartnerSubscription(ctx context.Context, tx pgx.Tx, p partnerRequest) error {
 	if !p.Pro || !p.Active {
@@ -77,8 +81,10 @@ func grantPartnerSubscription(ctx context.Context, tx pgx.Tx, p partnerRequest) 
 	tag, err := tx.Exec(ctx, `
  INSERT INTO platform_manager.partner_subscriptions(key,request_id,partner_id,episode_id,account_id,history_id,seats,valid_until)
  SELECT $1,$2,$3,$5,a.account_id,change.id,u.active_count,(license_terms.ends_on+1)::timestamp AT TIME ZONE 'Europe/Moscow'
- FROM platform_manager.visible_accounts a `+accountObservationJoins+accountLicenseTermsJoins+partnerSubscriptionJoins+`
+ FROM platform_manager.visible_accounts a `+accountObservationJoins+accountLicenseTermsJoins+partnerSubscriptionJoins("$3")+`
  WHERE a.account_id=$6 AND eligibility.reason IS NULL
+ AND EXISTS(SELECT FROM platform_manager.partner_account_places place
+  WHERE place.partner_id=$3 AND place.account_id=$6 AND place.capacity>=15 AND place.position<=place.capacity)
  AND EXISTS(SELECT 1 FROM platform_manager.partner_installation_owners d
  WHERE d.partner_id=$3 AND d.id=$5 AND d.account_id=a.account_id)
  AND p.classification IS DISTINCT FROM 'Запрет работы'

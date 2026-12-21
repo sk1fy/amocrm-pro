@@ -102,3 +102,6 @@ scope belongs in GitHub Issues.
 - [0079. Первые 90 суток «Динамических полей»](0079-dynamic-fields-trial.md).
 
 - [ADR: явные артефакты выпуска Platform V1](platform-v1-release-artifacts.md).
+- [0080. Места партнёров в Platform](0080-partner-places.md).
+
+- [0081. Срок действия дополнительных мест](0081-partner-packages.md).

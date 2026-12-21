@@ -15,7 +15,13 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+type placeGrant struct {
+	Places int       `json:"places"`
+	Until  time.Time `json:"until"`
+}
+
 type promoRequest struct {
+	Grants       []placeGrant
 	Partner, Key uuid.UUID
 	Phones       []string
 	Name         *string
@@ -47,9 +53,14 @@ func normalizedPromo(raw string) string {
 func parsePromoRequest(raw []byte) (promoRequest, error) {
 	var p promoRequest
 	var partner string
-	fields := map[string]any{"partner_name": &p.Name, "phones": &p.Phones, "partner_id": &partner, "revision": &p.Revision, "pro_until": &p.Until, "action": &p.Action, "code": &p.Code, "enabled": &p.Enabled}
+	fields := map[string]any{"place_grants": &p.Grants, "partner_name": &p.Name, "phones": &p.Phones, "partner_id": &partner, "revision": &p.Revision, "pro_until": &p.Until, "action": &p.Action, "code": &p.Code, "enabled": &p.Enabled}
 	if readManagerObject(raw, fields) != nil || p.Revision.IsZero() || !validPartnerPhones(p.Phones) {
 		return p, errManagerInput
+	}
+	for _, grant := range p.Grants {
+		if p.Action != "sync" || (grant.Places != 3 && grant.Places != 5) || grant.Until.IsZero() {
+			return p, errManagerInput
+		}
 	}
 	if p.Name != nil {
 		*p.Name = strings.TrimSpace(*p.Name)
@@ -81,7 +92,7 @@ func parsePromoRequest(raw []byte) (promoRequest, error) {
 func (m managerHTTP) partnerPromos(w http.ResponseWriter, r *http.Request) {
 	id, idErr := managerUUID(singleManagerHeader(r.Header, "X-Request-ID"))
 	media, _, _ := mime.ParseMediaType(singleManagerHeader(r.Header, "Content-Type"))
-	raw, readErr := io.ReadAll(http.MaxBytesReader(w, r.Body, 4096))
+	raw, readErr := io.ReadAll(http.MaxBytesReader(w, r.Body, 65536))
 	p, err := parsePromoRequest(raw)
 	if err == nil && (p.Action == "toggle" || p.Action == "create") {
 		p.Key, err = managerUUID(singleManagerHeader(r.Header, "Idempotency-Key"))
@@ -105,7 +116,12 @@ func (m managerHTTP) partnerPromos(w http.ResponseWriter, r *http.Request) {
   SELECT code,enabled,created_at FROM platform_manager.partner_promos WHERE partner_id=$1
  ), referrals AS (
   SELECT r.created_at,c.name,c.phone,a.amo_account_id::text AS account_id,
-   coalesce(i.current_domain,'') AS domain,coalesce(w.display_name,w.code) AS widget,r.code,w.line AS tier
+   coalesce(i.current_domain,'') AS domain,coalesce(w.display_name,w.code) AS widget,r.code,w.line AS tier,
+   CASE WHEN c.phone=ANY($2) OR EXISTS (
+     SELECT FROM platform_manager.partner_installation_owners claimed
+     JOIN platform_manager.installation_contacts contact ON contact.episode_id=claimed.id
+     WHERE claimed.partner_id=$1 AND claimed.account_id=r.account_id AND contact.phone=ANY($2)
+   ) THEN 'both' ELSE 'promo' END AS source,r.account_id AS internal_id
   FROM owned o JOIN platform_manager.partner_redemptions r USING(code)
   JOIN platform_manager.installation_contacts c ON c.episode_id=r.episode_id
   JOIN platform_lifecycle.accounts a ON a.id=r.account_id
@@ -114,10 +130,10 @@ func (m managerHTTP) partnerPromos(w http.ResponseWriter, r *http.Request) {
   LEFT JOIN platform_manager.account_profiles profile ON profile.account_id=r.account_id
   WHERE r.new_client AND profile.classification IS DISTINCT FROM 'Запрет работы'
  ), clients AS (
-  SELECT created_at,name,phone,account_id,domain,widget,code,tier FROM referrals
+  SELECT created_at,name,phone,account_id,domain,widget,code,tier,source,internal_id FROM referrals
   UNION ALL
   (SELECT DISTINCT ON (d.account_id) c.activated_at,c.name,c.phone,d.amo_account_id::text,
-   coalesce(i.current_domain,''),d.product_name,'',w.line
+   coalesce(i.current_domain,''),d.product_name,'',w.line,'phone',d.account_id
   FROM platform_manager.partner_installation_owners d
   JOIN platform_manager.installation_contacts c ON c.episode_id=d.id
   JOIN platform_manager.partner_plans plan ON plan.partner_id=d.partner_id AND c.phone=ANY(plan.phones)
@@ -128,6 +144,14 @@ func (m managerHTTP) partnerPromos(w http.ResponseWriter, r *http.Request) {
   AND NOT EXISTS(SELECT FROM platform_manager.partner_redemptions r WHERE r.account_id=d.account_id AND r.new_client)
   AND NOT EXISTS(SELECT FROM platform_manager.partner_redemptions r WHERE r.episode_id=d.id)
   ORDER BY d.account_id,c.activated_at DESC,d.id)
+ ), visible_clients AS (
+ SELECT c.created_at,c.account_id,c.domain,c.widget,c.tier,c.source,
+  policy.locked AS over_limit,CASE WHEN policy.locked THEN '' ELSE c.name END AS name,
+  CASE WHEN policy.locked THEN '' ELSE c.phone END AS phone,
+  CASE WHEN policy.locked THEN '' ELSE c.code END AS code
+ FROM clients c LEFT JOIN platform_manager.partner_account_places place
+  ON place.partner_id=$1 AND place.account_id=c.internal_id
+ CROSS JOIN LATERAL (SELECT coalesce(place.position>place.capacity,true) AS locked) policy
  ), totals AS (
   SELECT r.code,count(DISTINCT r.account_id) AS accounts,count(*) FILTER(WHERE r.new_client) AS clients
   FROM owned o JOIN platform_manager.partner_redemptions r USING(code) GROUP BY r.code
@@ -135,7 +159,7 @@ func (m managerHTTP) partnerPromos(w http.ResponseWriter, r *http.Request) {
  SELECT jsonb_build_object('promos',coalesce((SELECT jsonb_agg(to_jsonb(o)||jsonb_build_object(
  'accounts',coalesce(t.accounts,0),'clients',coalesce(t.clients,0)) ORDER BY o.created_at,o.code)
  FROM owned o LEFT JOIN totals t USING(code)),'[]'::jsonb),
- 'clients',coalesce((SELECT jsonb_agg(c ORDER BY c.created_at DESC,c.account_id) FROM clients c),'[]'::jsonb))`, p.Partner).Scan(&result)
+ 'clients',coalesce((SELECT jsonb_agg(c ORDER BY c.created_at DESC,c.account_id) FROM visible_clients c),'[]'::jsonb))`, p.Partner, p.Phones).Scan(&result)
 	})
 	if errors.Is(err, errManagerInput) {
 		writeManagerError(w, 422, "promo_unavailable", id, 0)
@@ -152,12 +176,15 @@ func (m managerHTTP) partnerPromos(w http.ResponseWriter, r *http.Request) {
 // during a transfer never enables a direct or referral fallback claim.
 func syncPartnerPromo(ctx context.Context, tx pgx.Tx, p promoRequest) error {
 	if p.Action == "sync" {
-		tag, err := tx.Exec(ctx, `INSERT INTO platform_manager.partner_plans AS plan(partner_id,revision,pro_until,phones,partner_name)
- VALUES($1,$2,$3,$4,$5) ON CONFLICT(partner_id) DO UPDATE SET revision=excluded.revision,pro_until=excluded.pro_until,phones=excluded.phones,
+		if p.Grants == nil {
+			p.Grants = []placeGrant{}
+		}
+		tag, err := tx.Exec(ctx, `INSERT INTO platform_manager.partner_plans AS plan(partner_id,revision,pro_until,phones,partner_name,place_grants)
+ VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(partner_id) DO UPDATE SET revision=excluded.revision,place_grants=excluded.place_grants,pro_until=excluded.pro_until,phones=excluded.phones,
  partner_name=CASE WHEN plan.revision=excluded.revision THEN coalesce(excluded.partner_name,plan.partner_name) ELSE excluded.partner_name END
  WHERE plan.revision<excluded.revision OR (plan.revision=excluded.revision AND plan.pro_until IS NOT DISTINCT FROM excluded.pro_until
- AND (plan.phones IS NULL OR plan.phones=excluded.phones)
- AND (plan.partner_name IS NULL OR excluded.partner_name IS NULL OR plan.partner_name=excluded.partner_name))`, p.Partner, p.Revision, p.Until, p.Phones, p.Name)
+ AND plan.place_grants=excluded.place_grants AND (plan.phones IS NULL OR plan.phones=excluded.phones)
+ AND (plan.partner_name IS NULL OR excluded.partner_name IS NULL OR plan.partner_name=excluded.partner_name))`, p.Partner, p.Revision, p.Until, p.Phones, p.Name, p.Grants)
 		if err == nil && tag.RowsAffected() == 0 {
 			return errManagerConflict
 		}
