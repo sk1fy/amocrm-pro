@@ -164,12 +164,21 @@ func refill(b *bucket, now time.Time, rate float64, burst int) {
 }
 
 func (l *Limiter) Middleware(next http.Handler) http.Handler {
+	return l.MiddlewareWithRejection(next, nil)
+}
+
+// MiddlewareWithRejection lets interactive routes render a denial after Retry-After is set.
+func (l *Limiter) MiddlewareWithRejection(next http.Handler, reject http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ip := l.clientIP(r)
 		allowed, retry := l.allow(ip, identityForSource(r, ip))
 		if !allowed {
 			w.Header().Set("Retry-After", strconv.FormatInt(max(1, int64(math.Ceil(retry.Seconds()))), 10))
 			w.Header().Set("Cache-Control", "no-store")
+			if reject != nil {
+				reject(w, r)
+				return
+			}
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusTooManyRequests)
 			_ = json.NewEncoder(w).Encode(jsonError{Error: jsonErrorFields{

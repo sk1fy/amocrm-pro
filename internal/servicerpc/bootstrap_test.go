@@ -55,6 +55,14 @@ func TestBootstrapAccountMTLSCoreOnlyAndUpstreamErrors(t *testing.T) {
 	if httpTransport.calls.Load() != 1 {
 		t.Fatal("product invoked Core bootstrap HTTP")
 	}
+	for _, status := range []int{402, 403} {
+		httpTransport.status.Store(int32(status))
+		_, err = core.BootstrapAccount.GetAccount(context.Background(), request)
+		failure, ok := err.(*serviceapi.Error)
+		if !ok || failure.Code != serviceapi.PermissionDenied || failure.ProviderStatus != status {
+			t.Fatalf("HTTP %d RPC=%+v", status, failure)
+		}
+	}
 	httpTransport.status.Store(429)
 	_, err = core.BootstrapAccount.GetAccount(context.Background(), request)
 	domain, ok := err.(*serviceapi.Error)

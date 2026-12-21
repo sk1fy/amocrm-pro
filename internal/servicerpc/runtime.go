@@ -23,6 +23,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/durationpb"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -289,7 +290,11 @@ func toStatus(err error) error {
 		message = domain.Message
 	}
 	s := status.New(mapping[code], message)
-	s, _ = s.WithDetails(&errdetails.ErrorInfo{Reason: string(code), Domain: "amocrm-pro"})
+	info := &errdetails.ErrorInfo{Reason: string(code), Domain: "amocrm-pro"}
+	if domain != nil && domain.ProviderStatus != 0 {
+		info.Metadata = map[string]string{"provider_status": strconv.Itoa(domain.ProviderStatus)}
+	}
+	s, _ = s.WithDetails(info)
 	if domain != nil && domain.RetryAfter > 0 {
 		s, _ = s.WithDetails(&errdetails.RetryInfo{RetryDelay: durationpb.New(domain.RetryAfter)})
 	}
@@ -310,6 +315,11 @@ func fromStatus(err error) error {
 	}
 	result := &serviceapi.Error{Code: code, Message: s.Message()}
 	for _, detail := range s.Details() {
+		if info, ok := detail.(*errdetails.ErrorInfo); ok && info.Domain == "amocrm-pro" {
+			if n, err := strconv.Atoi(info.Metadata["provider_status"]); err == nil && n >= 400 && n <= 599 {
+				result.ProviderStatus = n
+			}
+		}
 		if retry, ok := detail.(*errdetails.RetryInfo); ok {
 			result.RetryAfter = retry.RetryDelay.AsDuration()
 		}

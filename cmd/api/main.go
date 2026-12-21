@@ -241,8 +241,7 @@ func run() error {
 				)`, companyCabinetHost).Scan(&activated)
 			return activated, err
 		}))
-	router.Method(apicontract.OAuthStart.Method, apicontract.OAuthStart.Path, oauthLimiter.Middleware(http.HandlerFunc(oauthHandler.Start)))
-	router.Method(apicontract.OAuthCallback.Method, apicontract.OAuthCallback.Path, oauthLimiter.Middleware(http.HandlerFunc(oauthHandler.Callback)))
+	registerOAuthBrowserRoutes(router, oauthHandler, oauthLimiter)
 	router.Method(apicontract.OAuthDisconnect.Method, apicontract.OAuthDisconnect.Path, oauthLimiter.Middleware(oauthflow.NewDisconnectHandler(oauthStore)))
 	router.Method(apicontract.WebhookReceive.Method, apicontract.WebhookReceive.Path, http.HandlerFunc(webhookHandler.Receive))
 	widgetCORSMiddleware := widgetcors.Middleware(widgetcors.NewPostgresAuthorizer(pool))
@@ -416,4 +415,12 @@ func run() error {
 	default:
 		return components.Err()
 	}
+}
+
+func registerOAuthBrowserRoutes(router chi.Router, handler *oauthflow.Handler, limiter *oauthlimit.Limiter) {
+	limited := func(next http.HandlerFunc) http.Handler {
+		return limiter.MiddlewareWithRejection(next, oauthflow.RateLimited)
+	}
+	router.Method(apicontract.OAuthStart.Method, apicontract.OAuthStart.Path, limited(handler.Start))
+	router.Method(apicontract.OAuthCallback.Method, apicontract.OAuthCallback.Path, limited(handler.Callback))
 }

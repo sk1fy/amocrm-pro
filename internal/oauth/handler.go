@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/sk1fy/amocrm-pro/internal/integration/amocrm"
 	"github.com/sk1fy/amocrm-pro/internal/oauthcallback"
+	"github.com/sk1fy/amocrm-pro/internal/serviceapi"
 	"github.com/sk1fy/amocrm-pro/internal/transport/httpmiddleware"
 )
 
@@ -53,7 +54,7 @@ func (h *Handler) Start(w http.ResponseWriter, r *http.Request) {
 	code := r.URL.Query().Get("integration_code")
 	returnURL := r.URL.Query().Get("return_url")
 	if len(code) > maxIntegrationCode || len(returnURL) > maxReturnURL {
-		writeOAuthError(w, http.StatusBadRequest, "invalid_argument", "cannot start authorization", false)
+		writeOAuthError(w, r, http.StatusBadRequest, oauthErrorFields{Code: "invalid_argument", Message: "cannot start authorization"})
 		return
 	}
 	var authorizeURL string
@@ -65,7 +66,7 @@ func (h *Handler) Start(w http.ResponseWriter, r *http.Request) {
 		if idErr != nil || installation == uuid.Nil || sequenceErr != nil || sequence < 0 ||
 			len(start) != 2 || len(start["installation_id"]) != 1 || len(start["lifecycle_sequence"]) != 1 ||
 			h.startReauthorization == nil {
-			writeOAuthError(w, http.StatusBadRequest, "invalid_argument", "cannot start authorization", false)
+			writeOAuthError(w, r, http.StatusBadRequest, oauthErrorFields{Code: "invalid_argument", Message: "cannot start authorization"})
 			return
 		}
 		authorizeURL, err = h.startReauthorization(r.Context(), installation, sequence)
@@ -76,7 +77,7 @@ func (h *Handler) Start(w http.ResponseWriter, r *http.Request) {
 		if !errors.Is(err, ErrIntegrationNotFound) && !errors.Is(err, ErrInvalidState) {
 			h.logger.Error("start OAuth", "category", "start_failed", "request_id", httpmiddleware.RequestIDFromContext(r.Context()))
 		}
-		writeOAuthErrorCategory(w, http.StatusBadRequest, "invalid_argument", "cannot start authorization", false, "invalid_request")
+		writeOAuthError(w, r, http.StatusBadRequest, oauthErrorFields{Code: "invalid_argument", Message: "cannot start authorization", Category: "invalid_request"})
 		return
 	}
 	http.Redirect(w, r, authorizeURL, http.StatusFound)
@@ -90,16 +91,16 @@ func (h *Handler) Callback(w http.ResponseWriter, r *http.Request) {
 	denied := query.Get("error")
 	clientID := query.Get("client_id")
 	if len(state) > maxOAuthState || len(clientID) > maxClientID {
-		writeOAuthError(w, http.StatusBadRequest, "invalid_argument", "authorization failed", false)
+		writeOAuthError(w, r, http.StatusBadRequest, oauthErrorFields{Code: "invalid_argument", Message: "authorization failed"})
 		return
 	}
 	if denied != "" {
 		h.consume(r.Context(), state)
-		writeOAuthErrorCategory(w, http.StatusBadRequest, "invalid_argument", "authorization failed", false, "user_denied")
+		writeOAuthError(w, r, http.StatusBadRequest, oauthErrorFields{Code: "invalid_argument", Message: "authorization failed", Category: "user_denied"})
 		return
 	}
 	if len(code) > maxOAuthCode || len(referer) > maxReferer {
-		writeOAuthError(w, http.StatusBadRequest, "invalid_argument", "authorization failed", false)
+		writeOAuthError(w, r, http.StatusBadRequest, oauthErrorFields{Code: "invalid_argument", Message: "authorization failed"})
 		return
 	}
 	var result InstallationResult
@@ -125,7 +126,7 @@ func (h *Handler) Callback(w http.ResponseWriter, r *http.Request) {
 			message = "authorization failed; restart authorization"
 		}
 		if errors.Is(err, ErrProductArchived) {
-			writeOAuthErrorCategory(w, http.StatusForbidden, "widget_archived", "Виджет в архиве. Новые установки закрыты.", false, "widget_archived")
+			writeOAuthError(w, r, http.StatusForbidden, oauthErrorFields{Code: "widget_archived", Message: "Виджет в архиве. Новые установки закрыты.", Category: "widget_archived"})
 			return
 		}
 		if retryable && errors.Is(err, errInstallCapacity) {
@@ -133,8 +134,13 @@ func (h *Handler) Callback(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Retry-After", "1")
 		}
 		category := callbackCategory(err)
-		h.logger.Error("complete OAuth", "category", category, "request_id", httpmiddleware.RequestIDFromContext(r.Context()))
-		writeOAuthErrorCategory(w, status, code, message, retryable, category)
+		providerStatus := callbackProviderStatus(err)
+		logger := h.logger
+		if providerStatus != 0 {
+			logger = logger.With("provider_status", providerStatus)
+		}
+		logger.Error("complete OAuth", "category", category, "request_id", httpmiddleware.RequestIDFromContext(r.Context()))
+		writeOAuthError(w, r, status, oauthErrorFields{Code: code, Message: message, Retryable: retryable, Category: category, providerStatus: providerStatus, cause: err})
 		return
 	}
 	if result.browserReturnURL != "" {
@@ -196,25 +202,43 @@ type oauthErrorBody struct {
 }
 
 type oauthErrorFields struct {
-	Code      string `json:"code"`
-	Message   string `json:"message"`
-	RequestID string `json:"request_id"`
-	Retryable bool   `json:"retryable"`
-	Category  string `json:"category,omitempty"`
+	providerStatus int
+	cause          error
+	Code           string `json:"code"`
+	Message        string `json:"message"`
+	RequestID      string `json:"request_id"`
+	Retryable      bool   `json:"retryable"`
+	Category       string `json:"category,omitempty"`
 }
 
-func writeOAuthError(w http.ResponseWriter, status int, code, message string, retryable bool) {
-	writeOAuthErrorCategory(w, status, code, message, retryable, "")
+// RateLimited handles requests rejected before OAuth state is consumed.
+func RateLimited(w http.ResponseWriter, r *http.Request) {
+	writeOAuthError(w, r, http.StatusTooManyRequests, oauthErrorFields{Code: "rate_limited", Message: "rate limited", Retryable: true})
 }
 
-func writeOAuthErrorCategory(w http.ResponseWriter, status int, code, message string, retryable bool, category string) {
-	w.Header().Set("Content-Type", "application/json")
+func writeOAuthError(w http.ResponseWriter, r *http.Request, status int, failure oauthErrorFields) {
+	failure.RequestID = w.Header().Get("X-Request-ID")
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	if isBrowserNavigation(r) {
+		writeErrorPage(w, status, failure)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(oauthErrorBody{Error: oauthErrorFields{
-		Code: code, Message: message, RequestID: w.Header().Get("X-Request-ID"), Retryable: retryable,
-		Category: category,
-	}})
+	_ = json.NewEncoder(w).Encode(oauthErrorBody{Error: failure})
+}
+
+func callbackProviderStatus(err error) int {
+	var api *amocrm.APIError
+	if errors.As(err, &api) {
+		return api.StatusCode
+	}
+	var remote *serviceapi.Error
+	if errors.As(err, &remote) {
+		return remote.ProviderStatus
+	}
+	return 0
 }
 
 func callbackCategory(err error) string {

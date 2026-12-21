@@ -277,7 +277,7 @@ func TestLimiterHidesIntegrationExistenceOnStartAndCallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	start := limiter.Middleware(http.HandlerFunc(h.Start))
+	start := limiter.MiddlewareWithRejection(http.HandlerFunc(h.Start), RateLimited)
 	knownStart := httptest.NewRequest(http.MethodGet, "/oauth/amocrm/start?integration_code=known", nil)
 	knownStart.RemoteAddr = "203.0.113.10:1"
 	w := requestIDRecorder()
@@ -311,13 +311,19 @@ func TestLimiterHidesIntegrationExistenceOnStartAndCallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	callback := limiter.Middleware(http.HandlerFunc(h.Callback))
+	callback := limiter.MiddlewareWithRejection(http.HandlerFunc(h.Callback), RateLimited)
 	knownCallback := httptest.NewRequest(http.MethodGet, "/oauth/amocrm/callback?state=known&code=x&referer=https://example.amocrm.ru", nil)
 	knownCallback.RemoteAddr = "198.51.100.9:1"
 	w = requestIDRecorder()
 	callback.ServeHTTP(w, knownCallback)
 	if w.Code != http.StatusCreated {
 		t.Fatalf("unlimited callback: %d %s", w.Code, w.Body.String())
+	}
+	knownCallback.Header.Set("Accept", "text/html")
+	limited := requestIDRecorder()
+	callback.ServeHTTP(limited, knownCallback)
+	if limited.Code != 429 || limited.Header().Get("Retry-After") != "1" || !strings.Contains(limited.Body.String(), "Слишком много попыток подключения") || !strings.Contains(limited.Body.String(), "1 с") {
+		t.Fatalf("browser 429: %d %s", limited.Code, limited.Body.String())
 	}
 	var callbackBodies []string
 	for _, state := range []string{"known", "unknown"} {

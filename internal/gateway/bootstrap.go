@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sk1fy/amocrm-pro/internal/corepolicy"
@@ -48,7 +49,13 @@ func (s *BootstrapService) GetAccount(ctx context.Context, r serviceapi.Bootstra
 	}
 	account, err := s.api.BootstrapAccount(ctx, r.IntegrationID, known, base.Host, r.AccessToken)
 	if err != nil {
-		return serviceapi.BootstrapAccount{}, corepolicy.MapUpstreamError(err)
+		mapped := corepolicy.MapUpstreamError(err)
+		var api *amocrm.APIError
+		var failure *serviceapi.Error
+		if errors.As(err, &api) && errors.As(mapped, &failure) && api.StatusCode >= 400 && api.StatusCode <= 599 {
+			failure.ProviderStatus = api.StatusCode
+		}
+		return serviceapi.BootstrapAccount{}, mapped
 	}
 	return serviceapi.BootstrapAccount{ID: account.ID, Subdomain: account.Subdomain, CurrentUserID: account.CurrentUserID}, nil
 }
