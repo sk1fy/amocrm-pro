@@ -19,6 +19,7 @@ paths:
                 - properties:
                     action: {const: read}
                     inventory_snapshot: {type: boolean, description: Background PRO inventory without administrator data}
+                    notice_snapshot: {type: boolean, description: Internal event projection without administrators}
                     include_admins: {type: boolean, description: Request active administrators for the signed-in partner without PRO. Omit for background snapshots.}
                     active: {type: boolean, description: Verified positive cash portion of a widget payment within two months}
               unevaluatedProperties: false
@@ -32,6 +33,7 @@ paths:
                 required: [observed_at, products, installations, accounts]
                 properties:
                   observed_at: {type: string, format: date-time}
+                  notice_facts: {type: array, items: {$ref: '#/components/schemas/NoticeFact'}, description: Current attribution and confirmed closure evidence for this partner only}
                   products: {type: array, items: {$ref: '#/components/schemas/Product'}}
                   installations: {type: array, items: {$ref: '#/components/schemas/Installation'}}
                   accounts: {type: array, items: {$ref: '#/components/schemas/Account'}}
@@ -196,11 +198,30 @@ components:
         renewal: {type: boolean}
         trial_available: {type: boolean}
         approval_required: {type: boolean}
+    NoticeFact:
+      type: object
+      required: [account, at]
+      properties:
+        episode: {type: string, format: uuid}
+        product: {type: string, format: uuid}
+        account: {type: string}
+        topic: {type: string, enum: [referral, phone, removed, seats]}
+        at: {type: string, format: date-time}
+        connected: {type: string, format: date-time}
+        version: {type: integer}
+        before: {type: integer}
+        after: {type: integer}
+        client: {type: string}
+        phone: {type: string}
     Account:
       type: object
       required: [id, domain]
       properties:
         over_limit: {type: boolean}
+        license_fresh: {type: boolean}
+        market_epoch: {type: string}
+        market_coverage: {type: string}
+        market_exclusions: {type: array, items: {type: string}}
         roster_state: {type: string}
         roster_observed_at: {type: string, format: date-time}
         history_complete: {type: boolean}
@@ -252,6 +273,7 @@ components:
             required: [name, owner, active]
             properties:
               name: {type: string}
+              code: {type: string}
               owner: {type: string}
               active: {type: boolean}
               status_unknown: {type: boolean}

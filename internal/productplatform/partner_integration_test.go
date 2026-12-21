@@ -105,6 +105,18 @@ func TestPlatformPartnerPortal(t *testing.T) {
 	if scope.Products[0].Category != "Аналитика" || scope.Products[0].Description != "Описание для партнёра" {
 		t.Fatal("missing publication copy")
 	}
+	if scope.NoticeFacts != nil {
+		t.Fatal("unexpected notice projection")
+	}
+	body["notice_snapshot"] = true
+	facts := read().NoticeFacts
+	if facts == nil || len(*facts) != 1 || !bytes.Contains((*facts)[0], []byte("phone")) || bytes.Contains((*facts)[0], []byte("+7999")) {
+		t.Fatal("missing phone evidence or exposed contact")
+	}
+	body["include_admins"] = true
+	call(manager, "scope", uuid.Nil, 400)
+	delete(body, "include_admins")
+	delete(body, "notice_snapshot")
 	x := scope.Installations[0]
 	if x.Price != 5000 || !x.Trial || x.Until == nil {
 		t.Fatalf("quote: %+v", x)
@@ -539,6 +551,22 @@ func TestPlatformPartnerPortal(t *testing.T) {
 		t.Fatal("owner snapshot absent")
 	}
 	body = map[string]any{"partner_id": primary, "action": "read", "phones": []string{"+79991234560"}, "pro": true}
+	body["notice_snapshot"] = true
+	snapshotAfterClose := read()
+	closed := false
+	for _, f := range *snapshotAfterClose.NoticeFacts {
+		var fact struct{ Topic, Account string }
+		if json.Unmarshal(f, &fact) != nil {
+			t.Fatal("bad notice")
+		}
+		if fact.Topic == "removed" && fact.Account == "70001" {
+			closed = true
+		}
+	}
+	if !closed {
+		t.Fatal("missing closure evidence")
+	}
+	delete(body, "notice_snapshot")
 	for _, x := range read().Installations {
 		if x.OverLimit {
 			t.Fatal("place not released")
