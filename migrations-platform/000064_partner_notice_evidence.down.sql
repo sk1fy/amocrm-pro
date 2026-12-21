@@ -1,3 +1,6 @@
+DROP TRIGGER partner_referral_access ON platform_manager.partner_redemptions;
+DROP FUNCTION platform_manager.record_referral_access();
+DROP TABLE platform_manager.partner_referral_access;
 DROP TRIGGER partner_closure_access ON platform_manager.partner_closures;
 DROP FUNCTION platform_manager.notice_closure_access();
 ALTER TABLE platform_manager.partner_closures DROP COLUMN accessible;

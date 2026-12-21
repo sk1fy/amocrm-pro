@@ -41,11 +41,13 @@ func redeemPromo(ctx context.Context, tx pgx.Tx, episode uuid.UUID, raw string) 
 	if classification == "Запрет работы" {
 		return errInvalidPromo
 	}
+	// Serialize admissions before INSERT so its snapshot includes the previous
+	// redemption even when two different accounts claim the last place.
 	var owner uuid.UUID
 	var name *string
 	err = tx.QueryRow(ctx, `SELECT plan.partner_id,plan.partner_name FROM platform_manager.partner_plans plan
  WHERE plan.partner_id=(SELECT partner_id FROM platform_manager.partner_promos WHERE code=$1)
- AND plan.pro_until>statement_timestamp() FOR SHARE`, code).Scan(&owner, &name)
+ AND plan.pro_until>statement_timestamp() FOR NO KEY UPDATE`, code).Scan(&owner, &name)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return errInvalidPromo
 	}

@@ -58,3 +58,25 @@ BEGIN
 END $$;
 CREATE TRIGGER partner_closure_access BEFORE INSERT ON platform_manager.partner_closures
  FOR EACH ROW EXECUTE FUNCTION platform_manager.notice_closure_access();
+
+-- Never recover a contact on the next poll if the initial attribution was locked.
+CREATE TABLE platform_manager.partner_referral_access (
+ episode_id uuid PRIMARY KEY REFERENCES platform_manager.partner_redemptions(episode_id) ON DELETE CASCADE,
+ accessible boolean NOT NULL,
+ contact_allowed boolean NOT NULL
+);
+GRANT SELECT,INSERT ON platform_manager.partner_referral_access TO platform_jobs;
+CREATE FUNCTION platform_manager.record_referral_access() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ INSERT INTO platform_manager.partner_referral_access(episode_id,accessible,contact_allowed)
+ SELECT NEW.episode_id,place.position<=place.capacity,
+        coalesce(plan.pro_until>statement_timestamp() AND place.position<=place.capacity,false)
+ FROM platform_manager.partner_promos promo
+ JOIN platform_manager.partner_plans plan USING(partner_id)
+ JOIN platform_manager.partner_account_places place USING(partner_id)
+ WHERE promo.code=NEW.code AND place.account_id=NEW.account_id;
+ RETURN NEW;
+END $$;
+CREATE TRIGGER partner_referral_access AFTER INSERT ON platform_manager.partner_redemptions
+ FOR EACH ROW WHEN (NEW.new_client)
+ EXECUTE FUNCTION platform_manager.record_referral_access();

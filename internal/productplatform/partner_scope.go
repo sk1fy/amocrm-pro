@@ -301,15 +301,16 @@ func readPartnerScope(ctx context.Context, tx pgx.Tx, p partnerRequest) (partner
 func noticeFacts(ctx context.Context, tx pgx.Tx, p partnerRequest) ([]json.RawMessage, error) {
 	rows, err := tx.Query(ctx, `WITH owned AS (
  SELECT d.id,d.amo_account_id,d.product_id,d.entitlement_version,place.connected_at,
- CASE WHEN r.new_client THEN 'referral' WHEN r.episode_id IS NULL AND c.phone=ANY(plan.phones) THEN 'phone' END AS topic,
+ CASE WHEN r.new_client AND initial.accessible THEN 'referral' WHEN r.episode_id IS NULL AND c.phone=ANY(plan.phones) THEN 'phone' END AS topic,
  coalesce(r.created_at,c.activated_at,d.opened_at) AS started,
- CASE WHEN r.new_client AND $2 AND plan.pro_until>statement_timestamp() AND place.position<=place.capacity THEN c.name END AS client,
- CASE WHEN r.new_client AND $2 AND plan.pro_until>statement_timestamp() AND place.position<=place.capacity THEN c.phone END AS phone
+ CASE WHEN r.new_client AND initial.contact_allowed AND $2 AND plan.pro_until>statement_timestamp() AND place.position<=place.capacity THEN c.name END AS client,
+ CASE WHEN r.new_client AND initial.contact_allowed AND $2 AND plan.pro_until>statement_timestamp() AND place.position<=place.capacity THEN c.phone END AS phone
  FROM platform_manager.partner_installation_owners d
  JOIN platform_manager.partner_plans plan ON plan.partner_id=d.partner_id
  JOIN platform_manager.partner_account_places place ON place.partner_id=d.partner_id AND place.account_id=d.account_id
  LEFT JOIN platform_manager.installation_contacts c ON c.episode_id=d.id
  LEFT JOIN platform_manager.partner_redemptions r ON r.episode_id=d.id
+ LEFT JOIN platform_manager.partner_referral_access initial ON initial.episode_id=d.id
  LEFT JOIN platform_manager.account_profiles profile ON profile.account_id=d.account_id
  WHERE d.partner_id=$1 AND profile.classification IS DISTINCT FROM 'Запрет работы')
  SELECT jsonb_strip_nulls(jsonb_build_object('episode',id,'account',amo_account_id::text,'product',product_id,

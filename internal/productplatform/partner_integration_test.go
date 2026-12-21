@@ -747,7 +747,7 @@ func TestPlatformPartnerFreePromo(t *testing.T) {
 			activate(200)
 			activate(200)
 			var ok bool
-			mustManager(t, owner.QueryRow(ctx, `SELECT r.new_client=$1 AND o.partner_id=p.partner_id AND d.status='skipped'
+			mustManager(t, owner.QueryRow(ctx, `SELECT r.new_client=$1 AND (NOT r.new_client OR EXISTS(SELECT FROM platform_manager.partner_referral_access ar WHERE ar.episode_id=r.episode_id AND ar.accessible)) AND o.partner_id=p.partner_id AND d.status='skipped'
  AND t.entitlement_version=2 AND t.valid_until=r.valid_until AND t.valid_until>now()+interval '27 days'
  AND NOT EXISTS(SELECT FROM platform_manager.direct_widget_payments)
  AND NOT EXISTS(SELECT FROM platform_manager.partner_extensions)
