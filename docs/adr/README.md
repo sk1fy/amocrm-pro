@@ -105,3 +105,4 @@ scope belongs in GitHub Issues.
 - [0080. Места партнёров в Platform](0080-partner-places.md).
 
 - [0081. Срок действия дополнительных мест](0081-partner-packages.md).
+- [0082. Снимок для событий партнёра](0082-partner-notice-snapshot.md).

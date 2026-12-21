@@ -13,6 +13,7 @@ import (
 )
 
 type partnerScope struct {
+	NoticeFacts   *[]json.RawMessage    `json:"notice_facts,omitempty"`
 	Observed      time.Time             `json:"observed_at"`
 	Products      []partnerProduct      `json:"products"`
 	Installations []partnerInstallation `json:"installations"`
@@ -147,6 +148,11 @@ func partnerInstallations(ctx context.Context, tx pgx.Tx, p partnerRequest) ([]p
 		x.Renewal = x.period > 0
 		state := (accessProjection{until: x.Until, source: &x.source, packageUntil: packageUntil}).state(now)
 		x.Until = state.ValidUntil
+		// For expiry detection retain the last effective package deadline even
+		// after the active access projection has fallen back to an older term.
+		if p.NoticeSnapshot && packageUntil != nil && (x.Until == nil || packageUntil.After(*x.Until)) {
+			x.Until = packageUntil
+		}
 		if state.Source != "none" {
 			x.AccessSource = state.Source
 		}
@@ -207,6 +213,7 @@ func readPartnerScope(ctx context.Context, tx pgx.Tx, p partnerRequest) (partner
 	rows, err := tx.Query(ctx, `WITH scoped AS MATERIALIZED (
  SELECT a.account_id,a.amo_account_id,u.evidence_id,
  jsonb_build_object('id',a.amo_account_id::text,'domain',coalesce(i.current_domain,''),'name',`+managerAccountName+`,
+ 'license_fresh',CASE WHEN $8 THEN amo_license.state='paid' END,
  'users',u.active_count,'roster_state',`+rosterObservationState+`,'roster_observed_at',u.observed_at,
  'own_history',ARRAY(SELECT jsonb_build_object('product_id',h.product_id,'name',coalesce(prod.display_name,prod.code),
       'installed_at',h.opened_at,'removed_at',h.closed_at)
@@ -220,16 +227,19 @@ func readPartnerScope(ctx context.Context, tx pgx.Tx, p partnerRequest) (partner
  'license_history',ARRAY(
    SELECT jsonb_build_object('id',h.id,'observed_at',h.observed_at,'previous_until',h.previous_until,
      'license_until',h.license_until,'duration_months',h.duration_months,'renewal_channel',h.renewal_channel)
-   FROM platform_manager.account_license_history h WHERE h.account_id=a.account_id
+   FROM platform_manager.account_license_history h WHERE h.account_id=a.account_id AND (NOT $8 OR h.source='amoSTART')
    ORDER BY h.recorded_at DESC,h.id DESC),
  'renewal_months',renewed.duration_months,'renewal_channel',renewed.renewal_channel) ||
  CASE WHEN $2 THEN jsonb_build_object(
  'market_at',market.observed_at,
+ 'market_epoch',CASE WHEN $8 THEN market.snapshot->>'source_epoch' END,
+ 'market_coverage',CASE WHEN $8 THEN market.snapshot->>'coverage' END,
+ 'market_exclusions',CASE WHEN $8 THEN market.snapshot->'excluded_codes' END,
  'has_widget_source',EXISTS(SELECT FROM platform_manager.account_read_sources src
     WHERE src.account_id=a.account_id AND NOT src.observation_only),
  'inventory_stale',coalesce((market.observed_at AT TIME ZONE 'Europe/Moscow')::date
     < (transaction_timestamp() AT TIME ZONE 'Europe/Moscow')::date,true),
- 'inventory',(SELECT jsonb_agg(jsonb_build_object('name',v.name,'owner',coalesce(publisher.publisher,v.owner),'active',v.active,
+ 'inventory',(SELECT jsonb_agg(jsonb_build_object('code',CASE WHEN $8 THEN v.code END,'name',v.name,'owner',coalesce(publisher.publisher,v.owner),'active',v.active,
  'status_unknown',v.unconfirmed,
  'first_seen_at',v.first_seen_at,'removal_observed_at',CASE WHEN NOT v.active THEN v.removal_observed_at END)
  ORDER BY v.active DESC,v.name,v.code) FROM (
@@ -274,10 +284,53 @@ func readPartnerScope(ctx context.Context, tx pgx.Tx, p partnerRequest) (partner
  SELECT a.amo_account_id,jsonb_build_object('id',a.amo_account_id::text,'domain',coalesce(i.current_domain,''),'over_limit',true)
  FROM platform_lifecycle.accounts a LEFT JOIN platform_manager.account_identities i ON i.account_id=a.id
  WHERE a.id=ANY($7)
- ) listed ORDER BY amo_account_id`, ids, p.Pro, p.Request, p.Active, p.Partner, (p.Pro || p.IncludeAdmins) && !p.InventorySnapshot, locked)
+ ) listed ORDER BY amo_account_id`, ids, p.Pro, p.Request, p.Active, p.Partner, (p.Pro || p.IncludeAdmins) && !p.InventorySnapshot && !p.NoticeSnapshot, locked, p.NoticeSnapshot)
 	if err != nil {
 		return s, err
 	}
 	s.Accounts, err = pgx.CollectRows(rows, pgx.RowTo[json.RawMessage])
+	if err == nil && p.NoticeSnapshot {
+		var facts []json.RawMessage
+		facts, err = noticeFacts(ctx, tx, p)
+		s.NoticeFacts = &facts
+	}
 	return s, err
+}
+
+// Never infer a removal from absence, or a direct installation from inherited ownership.
+func noticeFacts(ctx context.Context, tx pgx.Tx, p partnerRequest) ([]json.RawMessage, error) {
+	rows, err := tx.Query(ctx, `WITH owned AS (
+ SELECT d.id,d.amo_account_id,d.product_id,d.entitlement_version,place.connected_at,
+ CASE WHEN r.new_client AND initial.accessible THEN 'referral' WHEN r.episode_id IS NULL AND c.phone=ANY(plan.phones) THEN 'phone' END AS topic,
+ coalesce(r.created_at,c.activated_at,d.opened_at) AS started,
+ CASE WHEN r.new_client AND initial.contact_allowed AND $2 AND plan.pro_until>statement_timestamp() AND place.position<=place.capacity THEN c.name END AS client,
+ CASE WHEN r.new_client AND initial.contact_allowed AND $2 AND plan.pro_until>statement_timestamp() AND place.position<=place.capacity THEN c.phone END AS phone
+ FROM platform_manager.partner_installation_owners d
+ JOIN platform_manager.partner_plans plan ON plan.partner_id=d.partner_id
+ JOIN platform_manager.partner_account_places place ON place.partner_id=d.partner_id AND place.account_id=d.account_id
+ LEFT JOIN platform_manager.installation_contacts c ON c.episode_id=d.id
+ LEFT JOIN platform_manager.partner_redemptions r ON r.episode_id=d.id
+ LEFT JOIN platform_manager.partner_referral_access initial ON initial.episode_id=d.id
+ LEFT JOIN platform_manager.account_profiles profile ON profile.account_id=d.account_id
+ WHERE d.partner_id=$1 AND profile.classification IS DISTINCT FROM 'Запрет работы')
+ SELECT jsonb_strip_nulls(jsonb_build_object('episode',id,'account',amo_account_id::text,'product',product_id,
+ 'connected',connected_at,'version',entitlement_version,'topic',topic,'at',started,'client',client,'phone',phone)) FROM owned
+ UNION ALL
+ SELECT jsonb_build_object('topic','seats','account',a.amo_account_id::text,'at',sc.observed_at,
+ 'before',sc.previous_count,'after',sc.new_count,'version',sc.check_number)
+ FROM platform_manager.partner_account_places place
+ JOIN platform_manager.partner_seat_changes sc ON sc.account_id=place.account_id
+ JOIN platform_lifecycle.accounts a ON a.id=place.account_id
+ WHERE place.partner_id=$1 AND $2 AND place.position<=place.capacity
+ AND sc.observed_at>=greatest(place.connected_at,transaction_timestamp()-interval '7 days')
+ UNION ALL
+ SELECT jsonb_build_object('episode',h.episode_id,'account',a.amo_account_id::text,'product',h.product_id,'topic','removed','at',h.closed_at)
+ FROM platform_manager.partner_closures h JOIN platform_lifecycle.accounts a ON a.id=h.account_id
+ LEFT JOIN platform_manager.account_profiles profile ON profile.account_id=h.account_id
+ WHERE h.partner_id=$1 AND h.accessible AND h.closed_at>=transaction_timestamp()-interval '7 days'
+ AND profile.classification IS DISTINCT FROM 'Запрет работы'`, p.Partner, p.Pro)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[json.RawMessage])
 }
