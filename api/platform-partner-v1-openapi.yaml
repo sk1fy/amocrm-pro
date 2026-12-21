@@ -99,6 +99,15 @@ paths:
                 partner_name: {type: string, minLength: 1, maxLength: 200, description: Official display name for sync only. Required to assign a new partner client profile.}
                 revision: {type: string, format: date-time}
                 pro_until: {type: string, format: date-time}
+                place_grants:
+                  type: array
+                  description: Paid packages from the plan outbox, sync only.
+                  items:
+                    type: object
+                    required: [places, until]
+                    properties:
+                      places: {type: integer, enum: [3, 5]}
+                      until: {type: string, format: date-time}
                 action: {type: string, enum: [sync, read, create, toggle]}
                 code: {type: string, pattern: '^[a-zA-Z0-9-]{3,20}$'}
                 enabled: {type: boolean}
@@ -175,6 +184,8 @@ components:
       type: object
       required: [episode_id, product_id, account_id, installed_at, status, renewal, trial_available, approval_required]
       properties:
+        access_source: {type: string}
+        over_limit: {type: boolean}
         episode_id: {type: string, format: uuid}
         product_id: {type: string, format: uuid}
         account_id: {type: string}
@@ -189,6 +200,20 @@ components:
       type: object
       required: [id, domain]
       properties:
+        over_limit: {type: boolean}
+        roster_state: {type: string}
+        roster_observed_at: {type: string, format: date-time}
+        history_complete: {type: boolean}
+        own_history:
+          type: array
+          items:
+            type: object
+            required: [product_id, name, installed_at, removed_at]
+            properties:
+              product_id: {type: string}
+              name: {type: string}
+              installed_at: {type: string, format: date-time}
+              removed_at: {type: string, format: date-time}
         id: {type: string}
         domain: {type: string}
         name: {type: string}
@@ -232,6 +257,9 @@ components:
               status_unknown: {type: boolean}
               first_seen_at: {type: string, format: date-time}
               removal_observed_at: {type: string, format: date-time, description: Last installation closure or first observation of removal. Omitted when active or unknown.}
+        subscription_until: {type: string, format: date-time}
+        subscription_seats: {type: integer, minimum: 1}
+        suspension_at: {type: string, format: date-time}
         subscription_available: {type: boolean}
         subscription_reason: {type: string}
     Promo:
@@ -247,6 +275,8 @@ components:
       type: object
       required: [created_at, name, phone, account_id, domain, widget, code]
       properties:
+        over_limit: {type: boolean}
+        source: {type: string, enum: [phone, promo, both]}
         created_at: {type: string, format: date-time}
         name: {type: string}
         phone: {type: string}

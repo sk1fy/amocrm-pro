@@ -31,16 +31,18 @@ type partnerProduct struct {
 }
 
 type partnerInstallation struct {
-	ID        uuid.UUID  `json:"episode_id"`
-	Product   uuid.UUID  `json:"product_id"`
-	Account   string     `json:"account_id"`
-	Installed time.Time  `json:"installed_at"`
-	Until     *time.Time `json:"paid_until,omitempty"`
-	Status    string     `json:"status"`
-	Price     int64      `json:"price_rub,omitempty"`
-	Renewal   bool       `json:"renewal"`
-	Trial     bool       `json:"trial_available"`
-	Approval  bool       `json:"approval_required"`
+	OverLimit    bool       `json:"over_limit,omitempty"`
+	AccessSource string     `json:"access_source,omitempty"`
+	ID           uuid.UUID  `json:"episode_id"`
+	Product      uuid.UUID  `json:"product_id"`
+	Account      string     `json:"account_id"`
+	Installed    time.Time  `json:"installed_at"`
+	Until        *time.Time `json:"paid_until,omitempty"`
+	Status       string     `json:"status"`
+	Price        int64      `json:"price_rub,omitempty"`
+	Renewal      bool       `json:"renewal"`
+	Trial        bool       `json:"trial_available"`
+	Approval     bool       `json:"approval_required"`
 
 	account         uuid.UUID
 	version, period int64
@@ -100,6 +102,7 @@ func partnerCatalog(ctx context.Context, tx pgx.Tx) ([]partnerProduct, error) {
 
 const partnerFrom = `
  FROM platform_manager.partner_installation_owners d
+ JOIN platform_manager.partner_account_places place ON place.account_id=d.account_id AND place.partner_id=d.partner_id
  JOIN platform_lifecycle.products p ON p.id=d.product_id
  LEFT JOIN platform_manager.account_profiles profile ON profile.account_id=d.account_id
  WHERE d.partner_id=$1
@@ -113,8 +116,9 @@ func partnerInstallations(ctx context.Context, tx pgx.Tx, p partnerRequest) ([]p
  (SELECT max(version) FROM platform_manager.partner_extensions e WHERE e.account_id=d.account_id AND e.product_id=d.product_id AND e.action='purchase'),
  (SELECT max(version) FROM platform_manager.partner_extensions e WHERE e.account_id=d.account_id AND e.product_id=d.product_id AND e.action='trial'),
  (SELECT version FROM platform_manager.direct_widget_payments dp WHERE dp.account_id=d.account_id AND dp.product_id=d.product_id),
- statement_timestamp()`+partnerFrom+`
- AND ($2::uuid IS NULL OR d.id=$2) ORDER BY d.opened_at DESC,d.id LIMIT 10001`, p.Partner, commandUUID(p.Episode))
+ statement_timestamp(),place.position > CASE WHEN $3 THEN place.capacity ELSE 3 END
+ `+partnerFrom+`
+ AND ($2::uuid IS NULL OR d.id=$2) ORDER BY d.opened_at DESC,d.id LIMIT 10001`, p.Partner, commandUUID(p.Episode), p.Pro)
 	if err != nil {
 		return nil, err
 	}
@@ -127,8 +131,11 @@ func partnerInstallations(ctx context.Context, tx pgx.Tx, p partnerRequest) ([]p
 		var paid, trial, direct *int64
 		var now time.Time
 		if err := row.Scan(&x.ID, &x.Product, &x.Account, &x.Installed, &x.account, &x.Until, &x.source, &x.version, &auth,
-			&sellable, &options, &packageUntil, &paid, &trial, &direct, &now); err != nil {
+			&sellable, &options, &packageUntil, &paid, &trial, &direct, &now, &x.OverLimit); err != nil {
 			return x, err
+		}
+		if x.OverLimit {
+			return partnerInstallation{ID: x.ID, Product: x.Product, Account: x.Account, account: x.account, Installed: x.Installed, OverLimit: true, Status: "Сверх лимита"}, nil
 		}
 		if paid != nil {
 			x.period = *paid
@@ -140,6 +147,9 @@ func partnerInstallations(ctx context.Context, tx pgx.Tx, p partnerRequest) ([]p
 		x.Renewal = x.period > 0
 		state := (accessProjection{until: x.Until, source: &x.source, packageUntil: packageUntil}).state(now)
 		x.Until = state.ValidUntil
+		if state.Source != "none" {
+			x.AccessSource = state.Source
+		}
 		switch {
 		case auth != "authorized":
 			x.Status = "Требуется авторизация"
@@ -184,7 +194,12 @@ func readPartnerScope(ctx context.Context, tx pgx.Tx, p partnerRequest) (partner
 		return s, errManagerQueryTooBroad
 	}
 	ids := make([]uuid.UUID, 0, len(s.Installations))
+	locked := make([]uuid.UUID, 0)
 	for _, x := range s.Installations {
+		if x.OverLimit {
+			locked = append(locked, x.account)
+			continue
+		}
 		ids = append(ids, x.account)
 	}
 	// A disclosure is committed with its audit evidence before any bytes leave
@@ -192,6 +207,15 @@ func readPartnerScope(ctx context.Context, tx pgx.Tx, p partnerRequest) (partner
 	rows, err := tx.Query(ctx, `WITH scoped AS MATERIALIZED (
  SELECT a.account_id,a.amo_account_id,u.evidence_id,
  jsonb_build_object('id',a.amo_account_id::text,'domain',coalesce(i.current_domain,''),'name',`+managerAccountName+`,
+ 'users',u.active_count,'roster_state',`+rosterObservationState+`,'roster_observed_at',u.observed_at,
+ 'own_history',ARRAY(SELECT jsonb_build_object('product_id',h.product_id,'name',coalesce(prod.display_name,prod.code),
+      'installed_at',h.opened_at,'removed_at',h.closed_at)
+    FROM platform_manager.partner_closures h JOIN platform_lifecycle.products prod ON prod.id=h.product_id
+    WHERE h.partner_id=$5 AND h.account_id=a.account_id ORDER BY h.closed_at DESC,h.episode_id),
+ 'history_complete',NOT EXISTS(SELECT FROM platform_lifecycle.account_products ap
+    JOIN platform_lifecycle.episodes ep USING(installation_id)
+    WHERE ap.account_id=a.account_id AND ep.closed_at IS NOT NULL
+    AND NOT EXISTS(SELECT FROM platform_manager.partner_closures h WHERE h.episode_id=ep.id)),
  'data_at',greatest(i.observed_at,l.observed_at,u.observed_at),'tariff',l.tariff,'amo_until',license_terms.ends_on,
  'license_history',ARRAY(
    SELECT jsonb_build_object('id',h.id,'observed_at',h.observed_at,'previous_until',h.previous_until,
@@ -205,7 +229,7 @@ func readPartnerScope(ctx context.Context, tx pgx.Tx, p partnerRequest) (partner
     WHERE src.account_id=a.account_id AND NOT src.observation_only),
  'inventory_stale',coalesce((market.observed_at AT TIME ZONE 'Europe/Moscow')::date
     < (transaction_timestamp() AT TIME ZONE 'Europe/Moscow')::date,true),
- 'inventory',(SELECT jsonb_agg(jsonb_build_object('name',v.name,'owner',v.owner,'active',v.active,
+ 'inventory',(SELECT jsonb_agg(jsonb_build_object('name',v.name,'owner',coalesce(publisher.publisher,v.owner),'active',v.active,
  'status_unknown',v.unconfirmed,
  'first_seen_at',v.first_seen_at,'removal_observed_at',CASE WHEN NOT v.active THEN v.removal_observed_at END)
  ORDER BY v.active DESC,v.name,v.code) FROM (
@@ -218,9 +242,12 @@ func readPartnerScope(ctx context.Context, tx pgx.Tx, p partnerRequest) (partner
  m.active AND m.observed_at IS DISTINCT FROM market.observed_at FROM platform_manager.amo_market_facts m
  WHERE m.account_id=a.account_id AND NOT EXISTS(SELECT FROM platform_manager.installation_directory d
  WHERE d.account_id=a.account_id AND d.product_code=m.code)
- ) v),
+ ) v LEFT JOIN platform_manager.partner_widget_publishers publisher ON publisher.product_code=v.code),
+ 'subscription_until',CASE WHEN issued.partner_id=$5 AND issued.valid_until>statement_timestamp() THEN issued.valid_until END,
+ 'subscription_seats',CASE WHEN issued.partner_id=$5 AND issued.valid_until>statement_timestamp() THEN issued.seats END,
+ 'suspension_at',CASE WHEN issued.partner_id=$5 AND issued.valid_until>statement_timestamp() THEN issued.over_limit_at+interval '48 hours' END,
  'subscription_reason',eligibility.reason,'subscription_available',eligibility.reason IS NULL,
- 'users',u.active_count,'widgets',ARRAY(SELECT DISTINCT d.product_name FROM platform_manager.installation_directory d
+ 'widgets',ARRAY(SELECT DISTINCT d.product_name FROM platform_manager.installation_directory d
  WHERE d.account_id=a.account_id AND d.lifecycle='current' ORDER BY 1)) ELSE '{}'::jsonb END AS summary,
  CASE WHEN $6 AND (`+rosterObservationState+`)='fresh' THEN
  (SELECT jsonb_agg(jsonb_build_object('name',item->>'name',
@@ -229,7 +256,7 @@ func readPartnerScope(ctx context.Context, tx pgx.Tx, p partnerRequest) (partner
      ORDER BY item->>'name',item->>'id')
  FROM jsonb_array_elements(u.roster) item
  WHERE item->>'is_admin'='true' AND item->>'is_active'='true' AND item->>'name'<>'') END AS admins
- FROM platform_manager.visible_accounts a `+accountObservationJoins+accountLicenseTermsJoins+partnerSubscriptionJoins+`
+ FROM platform_manager.visible_accounts a `+accountObservationJoins+accountLicenseTermsJoins+partnerSubscriptionJoins("$5")+`
  LEFT JOIN platform_manager.amo_market_outbox market ON market.account_id=a.account_id
  LEFT JOIN LATERAL (
    SELECT h.duration_months,h.renewal_channel FROM platform_manager.account_license_history h
@@ -241,7 +268,13 @@ func readPartnerScope(ctx context.Context, tx pgx.Tx, p partnerRequest) (partner
  INSERT INTO platform_manager.partner_admin_reads(request_id,partner_id,account_id,roster_evidence_id,admin_count)
  SELECT $3,$5,account_id,evidence_id,jsonb_array_length(admins) FROM scoped WHERE admins IS NOT NULL
  )
- SELECT jsonb_strip_nulls(summary || jsonb_build_object('admins',admins)) FROM scoped ORDER BY amo_account_id`, ids, p.Pro, p.Request, p.Active, p.Partner, (p.Pro || p.IncludeAdmins) && !p.InventorySnapshot)
+ SELECT payload FROM (
+ SELECT amo_account_id,jsonb_strip_nulls(summary || jsonb_build_object('admins',admins)) AS payload FROM scoped
+ UNION ALL
+ SELECT a.amo_account_id,jsonb_build_object('id',a.amo_account_id::text,'domain',coalesce(i.current_domain,''),'over_limit',true)
+ FROM platform_lifecycle.accounts a LEFT JOIN platform_manager.account_identities i ON i.account_id=a.id
+ WHERE a.id=ANY($7)
+ ) listed ORDER BY amo_account_id`, ids, p.Pro, p.Request, p.Active, p.Partner, (p.Pro || p.IncludeAdmins) && !p.InventorySnapshot, locked)
 	if err != nil {
 		return s, err
 	}

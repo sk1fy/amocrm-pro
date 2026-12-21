@@ -109,6 +109,10 @@ func TestPlatformPartnerPortal(t *testing.T) {
 	if x.Price != 5000 || !x.Trial || x.Until == nil {
 		t.Fatalf("quote: %+v", x)
 	}
+	_, err = owner.Exec(ctx, `INSERT INTO platform_manager.partner_widget_publishers(product_code,publisher,evidence)
+ VALUES ('demo-previous','ssd','isolated test') ON CONFLICT(product_code) DO UPDATE SET publisher=excluded.publisher`)
+	mustManager(t, err)
+
 	_, err = owner.Exec(ctx, `INSERT INTO platform_manager.amo_market_facts
  (account_id,code,name,mark,active,first_seen_at,observed_at,source_epoch)
  SELECT id,'demo-previous','Former widget','unknown',false,now()-interval '2 days',now(),'test'
@@ -118,7 +122,7 @@ func TestPlatformPartnerPortal(t *testing.T) {
 	base := read().Accounts[0]
 	if !bytes.Contains(base, []byte("visible@example.invalid")) || !bytes.Contains(base, []byte("+70000000000")) ||
 		bytes.Contains(base, []byte("Secret")) || bytes.Contains(base, []byte("Disabled")) ||
-		bytes.Contains(base, []byte("inventory")) || bytes.Contains(base, []byte("users")) || bytes.Contains(base, []byte("widgets")) {
+		bytes.Contains(base, []byte("inventory")) || !bytes.Contains(base, []byte(`"users":2`)) || bytes.Contains(base, []byte("widgets")) {
 		t.Fatal("unexpected administrator or PRO data in ordinary partner scope")
 	}
 	delete(body, "include_admins")
@@ -145,6 +149,11 @@ func TestPlatformPartnerPortal(t *testing.T) {
 	}
 	delete(body, "inventory_snapshot")
 	data := read().Accounts[0]
+	if !bytes.Contains(data, []byte(`"owner":"ssd"`)) {
+		t.Fatal("verified publisher missing")
+	}
+	_, err = owner.Exec(ctx, "DELETE FROM platform_manager.partner_widget_publishers WHERE product_code='demo-previous'")
+	mustManager(t, err)
 	var details struct {
 		Inventory []struct {
 			Name    string     `json:"name"`
@@ -232,13 +241,13 @@ func TestPlatformPartnerPortal(t *testing.T) {
  INSERT INTO platform_manager.account_amostart_licenses(account_id,license_until,tariff,observed_at,evidence_id)
  SELECT id,now()+interval '7 months','base',now(),gen_random_uuid() FROM platform_lifecycle.accounts WHERE amo_account_id=9007199254740993;
  INSERT INTO platform_manager.account_license_history(id,account_id,source,previous_until,license_until,observed_at,duration_months,renewal_channel)
- SELECT gen_random_uuid(),account_id,'amoSTART',now(),license_until,now()-interval '8 days',7,'partner'
+ SELECT gen_random_uuid(),account_id,'amoSTART',now(),license_until,now()-interval '168 hours 1 minute',7,'partner'
  FROM platform_manager.account_amostart_licenses`)
 	mustManager(t, err)
 	body["action"], body["episode_id"], body["active"] = "subscription", x.ID, true
 	grantKey := uuid.New()
 	call(manager, "action", grantKey, 422)
-	_, err = owner.Exec(ctx, `UPDATE platform_manager.account_license_history SET observed_at=now()`)
+	_, err = owner.Exec(ctx, `UPDATE platform_manager.account_license_history SET observed_at=now()-interval '167 hours 59 minutes'`)
 	mustManager(t, err)
 	body["active"] = false
 	call(manager, "action", grantKey, 422)
@@ -269,6 +278,8 @@ func TestPlatformPartnerPortal(t *testing.T) {
 	call(manager, "action", grantKey, 200)
 	call(manager, "action", grantKey, 200)
 	call(manager, "action", uuid.New(), 422)
+	body["action"] = "read"
+	delete(body, "episode_id")
 	checkPackage := func(want int) {
 		t.Helper()
 		mustManager(t, owner.QueryRow(ctx, `SELECT count(*) FROM platform_access.subscription_terms s JOIN platform_lifecycle.products p ON p.id=s.product_id WHERE p.line='TOP'`).Scan(&count))
@@ -280,12 +291,21 @@ func TestPlatformPartnerPortal(t *testing.T) {
 	_, err = owner.Exec(ctx, `UPDATE platform_manager.account_rosters SET active_count=3`)
 	mustManager(t, err)
 	checkPackage(1)
-	_, err = owner.Exec(ctx, `UPDATE platform_manager.partner_subscriptions SET over_limit_at=over_limit_at-interval '49 hours'`)
+	if a := read().Accounts[0]; !bytes.Contains(a, []byte(`"subscription_seats":2`)) || !bytes.Contains(a, []byte("suspension_at")) {
+		t.Fatalf("missing warning %s", a)
+	}
+	_, err = owner.Exec(ctx, `UPDATE platform_manager.partner_subscriptions SET over_limit_at=now()-interval '47 hours 59 minutes'`)
+	mustManager(t, err)
+	checkPackage(1)
+	_, err = owner.Exec(ctx, `UPDATE platform_manager.partner_subscriptions SET over_limit_at=now()-interval '48 hours'`)
 	mustManager(t, err)
 	checkPackage(0)
 	_, err = owner.Exec(ctx, `UPDATE platform_manager.account_rosters SET active_count=2`)
 	mustManager(t, err)
 	checkPackage(1)
+	if bytes.Contains(read().Accounts[0], []byte("suspension_at")) {
+		t.Fatal("warning not cleared")
+	}
 
 	syncPlan(other, revision.Add(time.Second), "+79991234569")
 	body = map[string]any{"partner_id": primary, "phones": []string{"+79991234567"}, "revision": revision, "pro_until": revision.Add(time.Hour), "action": "create", "code": "ALPHA-1"}
@@ -449,6 +469,173 @@ func TestPlatformPartnerPortal(t *testing.T) {
 	accepted := uuid.New()
 	body["order_id"] = accepted
 	call(manager, "action", accepted, 200)
+
+	// One existing account plus fifteen new clients. Direct episode lookup
+	// must use the same ordering as the unfiltered lists.
+	_, err = owner.Exec(ctx, `
+ CREATE TEMP TABLE place_fixture AS SELECT n,gen_random_uuid() AS account,gen_random_uuid() AS installation,gen_random_uuid() AS episode FROM generate_series(1,15) n;
+ INSERT INTO platform_lifecycle.accounts(id,amo_account_id) SELECT account,70000+n FROM place_fixture;
+ INSERT INTO platform_lifecycle.cursors(installation_id,sequence,generation,authorization_sequence,effective_authorization)
+ SELECT installation,1,1,1,'authorized' FROM place_fixture;
+ INSERT INTO platform_lifecycle.scope(integration_id,amo_account_id) SELECT i.id,70000+n FROM place_fixture CROSS JOIN platform_lifecycle.integrations i JOIN platform_lifecycle.products p ON p.id=i.product_id WHERE p.code='pilot-review';
+ INSERT INTO platform_lifecycle.account_products(account_id,installation_id,product_id,integration_id)
+ SELECT account,installation,p.id,i.id FROM place_fixture CROSS JOIN platform_lifecycle.integrations i JOIN platform_lifecycle.products p ON p.id=i.product_id WHERE p.code='pilot-review';
+ INSERT INTO platform_lifecycle.episodes(id,installation_id,generation,opened_at,last_lifecycle_event)
+ SELECT episode,installation,1,now()+n*interval '1 minute','installed' FROM place_fixture;
+ INSERT INTO platform_manager.installation_contacts(episode_id,amo_user_id,name,phone,consent_version)
+ SELECT episode,n,'Client-'||n,'+79991234560','v1' FROM place_fixture;
+ INSERT INTO platform_manager.account_rosters(account_id,roster,active_count,evidence_id,observed_at,fresh_until)
+ SELECT account,'[{"id":"301","name":"Hidden admin","is_admin":true,"is_active":true}]',1,gen_random_uuid(),now(),now()+interval '1 day' FROM place_fixture WHERE n=15;
+ DROP TABLE place_fixture`)
+	mustManager(t, err)
+	var last uuid.UUID
+	for _, pro := range []bool{false, true} {
+		body = map[string]any{"partner_id": primary, "action": "read", "phones": []string{"+79991234560"}, "pro": pro, "include_admins": !pro}
+		got := read()
+		if len(got.Accounts) != 16 || len(got.Installations) != 16 {
+			t.Fatalf("incomplete scope %d %d", len(got.Accounts), len(got.Installations))
+		}
+		locked := 0
+		for _, x := range got.Installations {
+			if x.Account == "70015" {
+				last = x.ID
+			}
+			if x.OverLimit {
+				locked++
+				if x.Price != 0 || x.Until != nil || x.Trial || x.AccessSource != "" {
+					t.Fatal("locked quote exposed")
+				}
+			}
+		}
+		if locked != map[bool]int{false: 13, true: 1}[pro] {
+			t.Fatalf("wrong limit %v %d", pro, locked)
+		}
+		raw := got.Accounts[len(got.Accounts)-1]
+		if !bytes.Contains(raw, []byte(`"over_limit":true`)) || bytes.Contains(raw, []byte("admins")) || bytes.Contains(raw, []byte("inventory")) {
+			t.Fatalf("locked details %s", raw)
+		}
+	}
+	body = map[string]any{"partner_id": primary, "action": "read", "phones": []string{"+79991234560"}, "revision": revision.Add(3 * time.Second), "pro_until": revision.Add(time.Hour)}
+	clients := call(manager, "promos", uuid.Nil, 200)
+	if bytes.Contains(clients, []byte("Client-15")) || !bytes.Contains(clients, []byte("Client-14")) || !bytes.Contains(clients, []byte(`"source":"phone"`)) {
+		t.Fatal("wrong client projection")
+	}
+	body = map[string]any{"partner_id": primary, "phones": []string{"+79991234560"}, "episode_id": last, "pro": true, "action": "trial"}
+	call(manager, "action", uuid.New(), 404)
+	body["action"], body["active"] = "subscription", true
+	call(manager, "action", uuid.New(), 422)
+	delete(body, "active")
+	key = uuid.New()
+	body["action"], body["order_id"], body["price_rub"] = "purchase", key, 5000
+	call(manager, "action", key, 422)
+	if got := scopeFor(other, "+79991234561"); len(got.Installations) != 0 {
+		t.Fatal("cross-partner scope")
+	}
+	_, err = owner.Exec(ctx, `UPDATE platform_lifecycle.episodes SET closed_at=now()+interval '1 day'
+ WHERE id=(SELECT id FROM platform_manager.partner_installation_owners WHERE amo_account_id=70001)`)
+	mustManager(t, err)
+	mustManager(t, owner.QueryRow(ctx, `SELECT count(*) FROM platform_manager.partner_closures h JOIN platform_lifecycle.accounts a ON a.id=h.account_id WHERE h.partner_id=$1 AND a.amo_account_id=70001`, primary).Scan(&count))
+	if count != 1 {
+		t.Fatal("owner snapshot absent")
+	}
+	body = map[string]any{"partner_id": primary, "action": "read", "phones": []string{"+79991234560"}, "pro": true}
+	for _, x := range read().Installations {
+		if x.OverLimit {
+			t.Fatal("place not released")
+		}
+	}
+	// Reconnecting after the last removal must not displace a waiting account.
+	_, err = owner.Exec(ctx, `
+ UPDATE platform_lifecycle.cursors SET generation=2,sequence=2 WHERE installation_id IN (
+ SELECT installation_id FROM platform_manager.installations WHERE amo_account_id=70001);
+ INSERT INTO platform_lifecycle.episodes(id,installation_id,generation,opened_at,last_lifecycle_event)
+ SELECT gen_random_uuid(),installation_id,2,now()+interval '2 days','reinstalled'
+ FROM platform_manager.installations WHERE amo_account_id=70001;
+ INSERT INTO platform_manager.installation_contacts(episode_id,amo_user_id,name,phone,consent_version)
+ SELECT id,1,'Returning','+79991234560','v1' FROM platform_manager.installations WHERE amo_account_id=70001 AND generation=2`)
+	mustManager(t, err)
+	rejoined := read()
+	if len(rejoined.Installations) != 16 {
+		t.Fatal("reinstalled episode missing")
+	}
+	for _, x := range rejoined.Installations {
+		if x.OverLimit != (x.Account == "70001") {
+			t.Fatal("reinstall took another account's place")
+		}
+	}
+	prevScope := body
+	for _, size := range []int{3, 5} {
+		body = map[string]any{"partner_id": primary, "revision": revision.Add(time.Duration(10+size) * time.Second), "phones": []string{"+79991234560"}, "pro_until": revision.Add(time.Hour), "action": "sync", "place_grants": []placeGrant{{size, revision.Add(time.Hour)}, {3, revision.Add(-time.Hour)}}}
+		for range 2 {
+			call(manager, "promos", uuid.Nil, 200)
+		}
+		body = prevScope
+		for _, x := range read().Installations {
+			if x.OverLimit {
+				t.Fatal("paid package not applied")
+			}
+		}
+		var capacity int
+		mustManager(t, owner.QueryRow(ctx, `SELECT capacity FROM platform_manager.partner_account_places WHERE partner_id=$1 LIMIT 1`, primary).Scan(&capacity))
+		if capacity != 15+size {
+			t.Fatal("wrong package capacity", capacity)
+		}
+	}
+	syncPlan(primary, revision.Add(20*time.Second), "+79991234560")
+	_, err = owner.Exec(ctx, `UPDATE platform_lifecycle.episodes SET closed_at=now()+interval '3 days'
+ WHERE id=(SELECT id FROM platform_manager.partner_installation_owners WHERE amo_account_id=70002)`)
+	mustManager(t, err)
+	restored := read()
+	if !bytes.Contains(restored.Accounts[1], []byte(`"removed_at"`)) {
+		t.Fatalf("missing removal history: %s", restored.Accounts[1])
+	}
+	// Another product is linked before the first one closes. The account
+	// must keep its position and only its owner may see the removal.
+	_, err = owner.Exec(ctx, `
+ INSERT INTO platform_lifecycle.scope(integration_id,amo_account_id)
+ SELECT i.id,70003 FROM platform_lifecycle.integrations i JOIN platform_lifecycle.products p ON p.id=i.product_id WHERE p.code='other-review';
+ WITH added AS (
+   INSERT INTO platform_lifecycle.cursors(installation_id,sequence,generation,authorization_sequence,effective_authorization)
+   VALUES(gen_random_uuid(),1,1,1,'authorized') RETURNING installation_id)
+ INSERT INTO platform_lifecycle.account_products(account_id,installation_id,product_id,integration_id)
+ SELECT a.id,added.installation_id,p.id,i.id FROM added CROSS JOIN platform_lifecycle.accounts a
+ CROSS JOIN platform_lifecycle.integrations i JOIN platform_lifecycle.products p ON p.id=i.product_id
+ WHERE a.amo_account_id=70003 AND p.code='other-review';
+ INSERT INTO platform_lifecycle.episodes(id,installation_id,generation,opened_at,last_lifecycle_event)
+ SELECT gen_random_uuid(),ap.installation_id,1,now()+interval '4 days','installed'
+ FROM platform_lifecycle.account_products ap JOIN platform_lifecycle.accounts a ON a.id=ap.account_id
+ JOIN platform_lifecycle.products p ON p.id=ap.product_id WHERE a.amo_account_id=70003 AND p.code='other-review';
+ INSERT INTO platform_manager.installation_contacts(episode_id,amo_user_id,name,phone,consent_version)
+ SELECT id,1,'Overlap','+79991234560','v1' FROM platform_manager.installations WHERE amo_account_id=70003 AND product_code='other-review';`)
+	mustManager(t, err)
+	basePlaces := scopeFor(primary, "+79991234560")
+	if len(basePlaces.Accounts) != 15 || len(basePlaces.Installations) != 16 {
+		t.Fatal("duplicate place")
+	}
+	_, err = owner.Exec(ctx, `UPDATE platform_lifecycle.episodes SET closed_at=now()+interval '5 days'
+ WHERE id=(SELECT id FROM platform_manager.partner_installation_owners WHERE amo_account_id=70003 AND product_code='pilot-review')`)
+	mustManager(t, err)
+	overlapScope := read()
+	for _, row := range overlapScope.Installations {
+		if row.Account == "70003" && row.OverLimit {
+			t.Fatal("lost continuous place")
+		}
+	}
+	if !bytes.Contains(overlapScope.Accounts[2], []byte(`"removed_at"`)) {
+		t.Fatal("missing removal for overlapping installation")
+	}
+	// Transfer the remaining installation without giving its new owner the first owner's history.
+	syncPlan(primary, revision.Add(21*time.Second), "+79991234562")
+	syncPlan(other, revision.Add(22*time.Second), "+79991234560")
+	transferred := scopeFor(other, "+79991234560")
+	if len(transferred.Accounts) != 15 {
+		t.Fatalf("wrong account transfer count: %d", len(transferred.Accounts))
+	}
+	for _, row := range transferred.Accounts {
+		if bytes.Contains(row, []byte(`"removed_at"`)) {
+			t.Fatal("cross-partner history disclosure")
+		}
+	}
 }
 
 func TestPlatformPartnerFreePromo(t *testing.T) {
