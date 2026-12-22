@@ -37,6 +37,7 @@ const (
 )
 
 type config struct {
+	external                *productplatform.ExternalOptions
 	accessDSN, jobsDSN      string
 	accessMax, jobsMax      int32
 	workers                 int
@@ -149,6 +150,12 @@ func run() error {
 	}
 	registry := prometheus.NewRegistry()
 	registry.MustRegister(prometheus.NewGoCollector(), prometheus.NewProcessCollector(prometheus.ProcessCollectorOpts{}))
+	receiverCtx, receiverCancel := context.WithTimeout(ctx, startupTimeout)
+	receiver, err := productplatform.NewExternalReceiver(receiverCtx, jobs, cfg.external, registry)
+	receiverCancel()
+	if err != nil {
+		return err
+	}
 	lifecycle := productplatform.NewLifecycleStore(jobs)
 	var runWorker func(context.Context)
 	if cfg.workers > 0 {
@@ -201,10 +208,17 @@ func run() error {
 	}
 	management := productplatform.HealthHandler(checkAccess, readinessTimeout)
 	management.Handle("GET /metrics", promhttp.HandlerFor(registry, promhttp.HandlerOpts{}))
-	private := newServer(cfg.private, productplatform.PrivateHandler(productplatform.LifecycleHandler(lifecycle), productplatform.ManagerHandler(jobs, cfg.manager, accountObserver != nil, accountObserver)))
+	private := newServer(cfg.private, productplatform.PrivateHandler(productplatform.LifecycleHandler(lifecycle), productplatform.ManagerHandler(jobs, cfg.manager, accountObserver != nil, accountObserver), receiver))
 	private.TLSConfig = tlsConfig
 
-	return serve(ctx, runWorker,
+	return serve(ctx, func(ctx context.Context) {
+		var workers sync.WaitGroup
+		workers.Go(func() { receiver.Cleanup(ctx) })
+		if runWorker != nil {
+			workers.Go(func() { runWorker(ctx) })
+		}
+		workers.Wait()
+	},
 		newServer(cfg.public, public),
 		private,
 		newServer(cfg.manage, management),
@@ -382,7 +396,12 @@ func loadConfig(getenv func(string) string) (config, error) {
 			return config{}, errors.New("PLATFORM_COMPANY_DEALS_REQUIRE_KNOWN_TARIFF must be a boolean")
 		}
 	}
+	cfg.external, err = productplatform.ParseExternalOptions(getenv)
+	if err != nil {
+		return config{}, err
+	}
 	if cfg.manager != nil {
+		cfg.manager.External = cfg.external
 		cfg.manager.RequireKnownTariff = cfg.requireKnownTariff
 	}
 	return cfg, nil

@@ -29,6 +29,7 @@ import (
 	"github.com/sk1fy/amocrm-pro/internal/platform/postgres"
 	"github.com/sk1fy/amocrm-pro/internal/platformaccess"
 	"github.com/sk1fy/amocrm-pro/internal/services/leadstatus"
+	"github.com/sk1fy/amocrm-pro/internal/sona"
 	"github.com/sk1fy/amocrm-pro/internal/transport/httpmiddleware"
 	"github.com/sk1fy/amocrm-pro/internal/transport/httpserver"
 	"github.com/sk1fy/amocrm-pro/internal/webhook"
@@ -244,6 +245,25 @@ func run() error {
 	registerOAuthBrowserRoutes(router, oauthHandler, oauthLimiter)
 	router.Method(apicontract.OAuthDisconnect.Method, apicontract.OAuthDisconnect.Path, oauthLimiter.Middleware(oauthflow.NewDisconnectHandler(oauthStore)))
 	router.Method(apicontract.WebhookReceive.Method, apicontract.WebhookReceive.Path, http.HandlerFunc(webhookHandler.Receive))
+	sonaConfig, err := sona.LoadConfig(os.Getenv)
+	if err != nil {
+		return err
+	}
+	var sonaPlatform sona.Platform
+	if sonaConfig.Enabled {
+		client, err := corelifecycle.NewSonaClient(os.Getenv("PLATFORM_ACTIVATION_ORIGIN"), os.Getenv("PLATFORM_CORE_IDENTITY_DIR"))
+		if err != nil {
+			return err
+		}
+		defer client.Close()
+		sonaPlatform = client
+	}
+	sonaReceiver, err := sona.NewReceiver(sonaConfig, sonaPlatform, cfg.OAuthTrustedProxyCIDRs, registry)
+	if err != nil {
+		return err
+	}
+	router.Method(apicontract.SonaPreflight.Method, apicontract.SonaPreflight.Path, sonaReceiver)
+	router.Method(apicontract.SonaEvent.Method, apicontract.SonaEvent.Path, sonaReceiver)
 	widgetCORSMiddleware := widgetcors.Middleware(widgetcors.NewPostgresAuthorizer(pool))
 	widgetRoute := func(consume bool, handler http.Handler) http.Handler {
 		return protectWidgetRoute(widgetAuthenticator, widgetLimiter, widgetCORSMiddleware, consume, handler)
@@ -375,6 +395,7 @@ func run() error {
 		adminRouter.Use(httpmiddleware.Recover(logger))
 		adminRouter.Use(httpmiddleware.AccessLog(logger))
 		adminread.Register(adminRouter, adminread.Dependencies{
+			Sona:     sonaReceiver,
 			Pool:     pool,
 			Timeout:  cfg.DatabaseTimeout,
 			Token:    cfg.AdminAPIToken,

@@ -16,6 +16,44 @@ security:
 tags:
   - name: Admin
 paths:
+  /admin/v1/external-widgets:
+    get:
+      tags: [Admin]
+      operationId: listAdminExternalWidgets
+      summary: Browser receiver status without contact details or credentials.
+      parameters:
+        - $ref: '#/components/parameters/RequestID'
+        - $ref: '#/components/parameters/AdminActor'
+      responses:
+        '200':
+          description: Read-only technical observations.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ExternalWidgetsResponse'}
+        '400': {$ref: '#/components/responses/InvalidArgument'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '503': {$ref: '#/components/responses/BackendUnavailable'}
+  /admin/v1/accounts/{account_id}/external-widgets:
+    get:
+      tags: [Admin]
+      operationId: listAdminAccountExternalWidgets
+      summary: Observations for verified account links only. Empty without independent verification.
+      parameters:
+        - $ref: '#/components/parameters/RequestID'
+        - $ref: '#/components/parameters/AdminActor'
+        - name: account_id
+          in: path
+          required: true
+          schema: {type: integer, format: int64, minimum: 1}
+      responses:
+        '200':
+          description: Read-only technical observations.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ExternalWidgetsResponse'}
+        '400': {$ref: '#/components/responses/InvalidArgument'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '503': {$ref: '#/components/responses/BackendUnavailable'}
   /admin/v1/installations/{id}/task-control/diagnostics:
     get:
       tags: [Admin]
@@ -914,6 +952,24 @@ components:
         type: string
         format: uuid
   schemas:
+    ExternalWidgetsResponse:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          maxItems: 1
+          items:
+            type: object
+            additionalProperties: false
+            required: [product_code, enabled, rejected, last_received_at, widget_version]
+            properties:
+              product_code: {type: string, enum: [sona_a5x]}
+              enabled: {type: boolean}
+              rejected: {type: integer, format: int64, minimum: 0, description: Receiver-wide POST rejections since this process started.}
+              last_received_at: {type: [string, 'null'], format: date-time}
+              widget_version: {type: [string, 'null']}
     TaskControlDiagnostics:
       type: object
       additionalProperties: false

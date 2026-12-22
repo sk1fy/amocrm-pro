@@ -18,7 +18,188 @@ tags:
   - name: Widget
   - name: ActivityViewer
   - name: ActivityManagement
+  - name: ExternalWidget
 paths:
+  /api/v1/external-widgets/sona_a5x/events:
+    options:
+      tags: [ExternalWidget]
+      operationId: preflightSonaEvent
+      summary: Проверить разрешение CORS перед отправкой JSON
+      description: Браузер автоматически отправляет запрос до POST. Разрешать только явно согласованные HTTPS-источники
+        amoCRM. Проверка CORS не удостоверяет личность отправителя.
+      security: []
+      parameters:
+        - name: Origin
+          in: header
+          required: true
+          description: Заголовок выставляет браузер. Сервер проверяет точное совпадение с разрешённым HTTPS-источником
+            amoCRM.
+          schema:
+            type: string
+            pattern: ^https://[a-z0-9.-]+$
+          example: https://fixture-1.amocrm.test
+        - name: Access-Control-Request-Method
+          in: header
+          required: true
+          schema: {type: string, const: POST}
+        - name: Access-Control-Request-Headers
+          in: header
+          required: true
+          schema: {type: string}
+          description: Разрешён только Content-Type без учёта регистра.
+          example: content-type
+
+      responses:
+        '204':
+          description: Запрос из разрешённого источника. Тело отсутствует.
+          headers:
+            Access-Control-Allow-Origin:
+              description: Точный разрешённый Origin запроса. Для запрещённого источника заголовок отсутствует.
+              schema: {type: string}
+              example: https://fixture-1.amocrm.test
+            Vary:
+              description: Результат зависит от Origin.
+              schema: {type: string}
+              example: Origin
+            Access-Control-Allow-Methods:
+              schema: {type: string, const: POST}
+            Access-Control-Allow-Headers:
+              schema: {type: string, const: Content-Type}
+        '403':
+          description: Источник, метод или заголовок запрещён. Заголовок Access-Control-Allow-Origin отсутствует.
+    post:
+      tags: [ExternalWidget]
+      operationId: receiveSonaEvent
+      summary: Отправить одно наблюдение из браузера в Ракурс
+      description: 'Вызов fetch с credentials: ''omit'' и Content-Type: application/json. Сообщения могут приходить
+        в любом порядке. Создать разные UUIDv4 для попытки и для каждого события. Сохранить event_id и исходное
+        тело при повторе. Общий attempt_id связывает наблюдения и не удостоверяет их достоверность. Origin
+        должен точно совпадать с разрешённым HTTPS-источником и доменом из тела.'
+      security: []
+      parameters:
+        - name: Origin
+          in: header
+          required: true
+          description: Заголовок выставляет браузер. Сервер проверяет точное совпадение с разрешённым HTTPS-источником
+            amoCRM.
+          schema:
+            type: string
+            pattern: ^https://[a-z0-9.-]+$
+          example: https://fixture-1.amocrm.test
+      requestBody:
+        required: true
+        description: Один JSON-объект в UTF-8 размером до 2 МиБ (2 097 152 байта). Дополнительные поля и null
+          запрещены.
+        x-maxBytes: 2097152
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SonaEvent'}
+
+      responses:
+        '202':
+          description: Вернуть только event_id из запроса и результат приёма. Новое событие принято (accepted),
+            уже получено (duplicate) или устарело (stale). Ответ не удостоверяет установку или пользователя.
+          headers:
+            Access-Control-Allow-Origin:
+              description: Точный разрешённый Origin запроса. Для запрещённого источника заголовок отсутствует.
+              schema: {type: string}
+              example: https://fixture-1.amocrm.test
+            Vary:
+              description: Результат зависит от Origin.
+              schema: {type: string}
+              example: Origin
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SonaReceipt'}
+              examples:
+                accepted:
+                  value:
+                    event_id: 9e8cbfd3-6bf5-4c52-be4a-ee3c7bbb52d2
+                    result: accepted
+                duplicate:
+                  value:
+                    event_id: 9e8cbfd3-6bf5-4c52-be4a-ee3c7bbb52d2
+                    result: duplicate
+                stale:
+                  value:
+                    event_id: 9e8cbfd3-6bf5-4c52-be4a-ee3c7bbb52d2
+                    result: stale
+        '400':
+          description: Не удалось разобрать запрос. Исправить формат.
+          headers:
+            Access-Control-Allow-Origin: {$ref: '#/components/headers/SonaOrigin'}
+            Vary: {schema: {type: string, const: Origin}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SonaError'}
+              example: {error: {code: invalid_request}}
+        '401':
+          description: Шлюз отклонил запрос. Проверить конфигурацию публичного маршрута. Виджет не должен добавлять учётные данные.
+          headers:
+            Access-Control-Allow-Origin: {$ref: '#/components/headers/SonaOrigin'}
+            Vary: {schema: {type: string, const: Origin}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SonaError'}
+              example: {error: {code: unauthorized}}
+        '403':
+          description: Запрещённый источник, пропущенный Origin или несовпадение домена. При блокировке CORS браузер может показать только сетевую ошибку.
+          headers:
+            Access-Control-Allow-Origin: {$ref: '#/components/headers/SonaOrigin'}
+            Vary: {schema: {type: string, const: Origin}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SonaError'}
+              example: {error: {code: forbidden}}
+        '409':
+          description: Тот же event_id уже использован с другим содержимым. Остановить повтор и проверить причину.
+          headers:
+            Access-Control-Allow-Origin: {$ref: '#/components/headers/SonaOrigin'}
+            Vary: {schema: {type: string, const: Origin}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SonaConflict'}
+              example: {error: {code: event_conflict}}
+        '413':
+          description: Тело запроса больше 2 МиБ. Сократить объём без выдачи частичных данных за полный снимок.
+          headers:
+            Access-Control-Allow-Origin: {$ref: '#/components/headers/SonaOrigin'}
+            Vary: {schema: {type: string, const: Origin}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SonaError'}
+              example: {error: {code: payload_too_large}}
+        '422':
+          description: Нарушена схема или правило обработки события.
+          headers:
+            Access-Control-Allow-Origin: {$ref: '#/components/headers/SonaOrigin'}
+            Vary: {schema: {type: string, const: Origin}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SonaError'}
+              example: {error: {code: invalid_event}}
+        '429':
+          description: Превышена частота запросов. Учитывать Retry-After при повторе.
+          headers:
+            Access-Control-Allow-Origin: {$ref: '#/components/headers/SonaOrigin'}
+            Vary: {schema: {type: string, const: Origin}}
+            Access-Control-Expose-Headers: {schema: {type: string, const: Retry-After}}
+            Retry-After: {schema: {type: integer, minimum: 0}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SonaError'}
+              example: {error: {code: rate_limited}}
+        '5XX':
+          description: Временная ошибка Ракурса. Для повтора сохранить тело и идентификатор события.
+          headers:
+            Access-Control-Allow-Origin: {$ref: '#/components/headers/SonaOrigin'}
+            Vary: {schema: {type: string, const: Origin}}
+            Access-Control-Expose-Headers: {schema: {type: string, const: Retry-After}}
+            Retry-After: {schema: {type: integer, minimum: 0}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SonaError'}
+              example: {error: {code: unavailable}}
   /live:
     get:
       tags: [System]
@@ -2195,6 +2376,9 @@ components:
       in: query
       schema: {type: string}
   headers:
+    SonaOrigin:
+      description: Exact allowed browser origin. Absent when Origin itself is forbidden.
+      schema: {type: string}
     RequestID:
       description: UUID correlation ID accepted or generated by the API.
       required: true
@@ -2202,6 +2386,270 @@ components:
         type: string
         format: uuid
   schemas:
+    SonaEvent:
+      type: object
+      additionalProperties: false
+      required: [event_id, attempt_id, type, amo_account_id, amo_user_id, domain, observed_at, consent_version, data]
+      description: Unverified browser observation. IDs are distinct. Content is idempotent per event_id. The server rejects duplicate keys and timestamps more than five minutes ahead.
+      properties:
+        event_id: {$ref: '#/components/schemas/SonaUuidV4'}
+        attempt_id: {$ref: '#/components/schemas/SonaUuidV4'}
+        type: {type: string}
+        amo_account_id: {$ref: '#/components/schemas/SonaAmoId'}
+        amo_user_id: {$ref: '#/components/schemas/SonaAmoId'}
+        domain: {$ref: '#/components/schemas/SonaDomain'}
+        observed_at: {$ref: '#/components/schemas/SonaObservedAt'}
+        consent_version: {$ref: '#/components/schemas/SonaConsentVersion'}
+        data: {type: object}
+      oneOf:
+        - properties:
+            type: {type: string, enum: [activation.started]}
+            data: {$ref: '#/components/schemas/SonaActivationStartedData'}
+        - properties:
+            type: {type: string, enum: [installation.observed]}
+            data: {$ref: '#/components/schemas/SonaInstallationObservedData'}
+        - properties:
+            type: {type: string, enum: [account]}
+            data: {$ref: '#/components/schemas/SonaAccountData'}
+        - properties:
+            type: {type: string, enum: [users]}
+            data: {$ref: '#/components/schemas/SonaUsersData'}
+        - properties:
+            type: {type: string, enum: [license]}
+            data: {$ref: '#/components/schemas/SonaLicenseData'}
+        - properties:
+            type: {type: string, enum: [widgets]}
+            data: {$ref: '#/components/schemas/SonaWidgetsData'}
+        - properties:
+            type: {type: string, enum: [usage]}
+            data: {$ref: '#/components/schemas/SonaUsageData'}
+        - properties:
+            type: {type: string, enum: [source_error]}
+            data: {$ref: '#/components/schemas/SonaSourceErrorData'}
+    SonaActivationStartedData:
+      type: object
+      additionalProperties: false
+      required: [name, phone]
+      properties:
+        name: {$ref: '#/components/schemas/SonaContactName'}
+        phone: {$ref: '#/components/schemas/SonaPhone'}
+    SonaInstallationObservedData:
+      type: object
+      additionalProperties: false
+      required: [stage, mode]
+      properties:
+        stage: {type: string, const: installed}
+        mode:
+          type: string
+          enum: [new, existing]
+        version:
+          type: string
+          minLength: 1
+    SonaAccountData:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+        timezone:
+          type: string
+          minLength: 1
+          description: Идентификатор часового пояса IANA.
+    SonaUsersData:
+      type: object
+      additionalProperties: false
+      required: [complete, items]
+      properties:
+        complete: {type: boolean}
+        items:
+          type: array
+          maxItems: 1000
+          uniqueItems: true
+          description: Сервер проверяет уникальность id. Сотрудники передаются без телефонов и адресов
+            электронной почты.
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, name]
+            properties:
+              id: {$ref: '#/components/schemas/SonaAmoId'}
+              name:
+                type: string
+                minLength: 1
+              is_active: {type: boolean}
+              is_admin: {type: boolean}
+            description: Для полного списка обязательны оба признака. При неполном чтении неизвестные значения
+              пропускаются.
+      anyOf:
+        - properties:
+            complete: {type: boolean, enum: [false]}
+        - properties:
+            items:
+              type: array
+              items:
+                type: object
+                required: [is_active, is_admin]
+    SonaLicenseData:
+      type: object
+      additionalProperties: false
+      properties:
+        tariff_id:
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+        tariffName:
+          type: string
+          minLength: 1
+          maxLength: 512
+          pattern: ^[^\s\u0000-\u001F\u007F-\u009F](?:[^\u0000-\u001F\u007F-\u009F]*[^\s\u0000-\u001F\u007F-\u009F])?$
+          description: Сервер проверяет предел в 512 байт UTF-8.
+          x-maxBytes: 512
+        pay_type:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: ^[^\s\u0000-\u001F\u007F-\u009F](?:[^\u0000-\u001F\u007F-\u009F]*[^\s\u0000-\u001F\u007F-\u009F])?$
+          description: Сервер проверяет предел в 64 байт UTF-8.
+          x-maxBytes: 64
+        trial_end: {$ref: '#/components/schemas/SonaUnixSeconds'}
+        paid_till: {$ref: '#/components/schemas/SonaUnixSeconds'}
+      minProperties: 1
+      description: Передаются только известные значения. Пропуск поля сохраняет прежнее значение. Срок
+        trial_end учитывается при pay_type=trial.
+    SonaWidgetsData:
+      type: object
+      additionalProperties: false
+      required: [complete, catalog_version, items]
+      properties:
+        complete: {type: boolean}
+        catalog_version:
+          type: string
+          minLength: 1
+        items:
+          type: array
+          maxItems: 4000
+          uniqueItems: true
+          description: Сервер проверяет согласованную версию справочника и уникальность публичных кодов.
+          items:
+            type: object
+            additionalProperties: false
+            required: [code, is_active_in_account]
+            properties:
+              code:
+                type: string
+                minLength: 1
+              is_active_in_account: {type: boolean}
+              version:
+                type: string
+                minLength: 1
+    SonaUsageData:
+      type: object
+      additionalProperties: false
+      required: [feature]
+      properties:
+        feature: {type: string, const: sona_result_viewed}
+    SonaSourceErrorData:
+      type: object
+      additionalProperties: false
+      required: [component, reason]
+      properties:
+        component:
+          type: string
+          enum: [account, users, widgets, license]
+        reason:
+          type: string
+          enum: [forbidden, timeout, incomplete, unavailable]
+    SonaUuidV4:
+      type: string
+      format: uuid
+      minLength: 36
+      maxLength: 36
+      pattern: ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$
+      description: Новый UUID версии 4, например результат crypto.randomUUID().
+
+    SonaAmoId:
+      type: string
+      description: Положительное десятичное число в виде строки от 1 до 9223372036854775807 без ведущих нулей.
+      maxLength: 19
+      pattern: ^(?:[1-9][0-9]{0,17}|[1-8][0-9]{18}|9[0-1][0-9]{17}|92[0-1][0-9]{16}|922[0-2][0-9]{15}|9223[0-2][0-9]{14}|92233[0-6][0-9]{13}|922337[0-1][0-9]{12}|92233720[0-2][0-9]{10}|922337203[0-5][0-9]{9}|9223372036[0-7][0-9]{8}|92233720368[0-4][0-9]{7}|922337203685[0-3][0-9]{6}|9223372036854[0-6][0-9]{5}|92233720368547[0-6][0-9]{4}|922337203685477[0-4][0-9]{3}|9223372036854775[0-7][0-9]{2}|922337203685477580[0-7])$
+
+    SonaObservedAt:
+      type: string
+      description: Момент наблюдения по часам браузера в UTC. При повторе сохранить исходное время. Сервер
+        фиксирует время приёма отдельно.
+      format: date-time
+      pattern: (Z|\+00:00)$
+
+    SonaDomain:
+      type: string
+      format: hostname
+      maxLength: 253
+      pattern: ^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$
+      description: Имя разрешённого домена аккаунта amoCRM без протокола, порта и пути. Сервер проверяет, что
+        Origin равен https://{domain}.
+
+    SonaContactName:
+      type: string
+      minLength: 1
+      maxLength: 512
+      pattern: ^[^\s\u0000-\u001F\u007F-\u009F](?:[^\u0000-\u001F\u007F-\u009F]*[^\s\u0000-\u001F\u007F-\u009F])?$
+      description: Имя из формы без пробелов по краям и управляющих символов.
+
+    SonaPhone:
+      type: string
+      pattern: ^\+7[0-9]{10}$
+      minLength: 12
+      maxLength: 12
+      description: После +7 следуют десять цифр из формы Соны.
+
+    SonaConsentVersion:
+      type: string
+      const: sona-rakurs-v2
+      description: Версия текста о передаче данных в Ракурс, показанного пользователю до согласия.
+
+    SonaUnixSeconds:
+      type: integer
+      minimum: 1
+      maximum: 253402300799
+      description: Секунды Unix.
+
+    SonaReceipt:
+      type: object
+      additionalProperties: false
+      required: [event_id, result]
+      properties:
+        event_id: {$ref: '#/components/schemas/SonaUuidV4'}
+        result:
+          type: string
+          enum: [accepted, duplicate, stale]
+
+    SonaError:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              type: string
+              minLength: 1
+
+    SonaConflict:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code: {type: string, const: event_conflict}
     DistributionBinding:
       type: object
       required: [bindingId, companyId, installationId, integrationId, accountId, bindingRevision, intentId, state]

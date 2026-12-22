@@ -1,0 +1,163 @@
+{
+  "version": 2,
+  "product_code": "sona_a5x",
+  "line": "FREE",
+  "examples": "examples.json",
+  "contract": "openapi.yaml",
+  "setup": {
+    "fresh_database_per_case": true,
+    "origin": "https://fixture-1.amocrm.test",
+    "catalog_version": "demo-2026-12-22",
+    "catalog_codes": [
+      "sona_a5x",
+      "demo_public_notes",
+      "demo_public_filters"
+    ],
+    "started_ttl_seconds": 86400,
+    "usage_enabled": true
+  },
+  "rules": [
+    "Каждый сценарий начинается на чистой базе с указанным каталогом и единственным разрешённым Origin. Использовать только локальный адаптер и вымышленные данные. Сетевые обращения исключены.",
+    "Выполнять steps по порядку. at задаёт серверное время UTC. Время наблюдения берётся из примера с учётом patch и не меняется автоматически.",
+    "При наличии type взять новую копию события из examples.json по точному type. Применить patch по RFC 7396 к этой копии. origin шага переопределяет setup.origin.",
+    "expect.http — код ответа адаптера. При 202 требовать ровно event_id из входного сообщения и указанный result. error_code сверять с error.code. При наличии absent_headers все перечисленные заголовки должны отсутствовать.",
+    "Проверять перечисленные поля state после обработки принятого события и обновления проекции. Это имена проверок тестового адаптера, не состав публичного ответа. same_row_as — номер шага в этом сценарии с тем же внутренним ID строки, отсчёт от 1.",
+    "row_count и external_clients — видимые строки внешней очереди и клиенты внешнего источника. contact — наличие имени и телефона. activated_reported и new_installations — отдельные внешние счётчики. Поля last_full_*_at содержат observed_at полного снимка. Даты UTC и коды виджетов отсортированы по возрастанию.",
+    "При op=review применить reviewed к текущей внешней строке с правами grants, актуальной версией и новым Idempotency-Key. При op=expire выполнить локальную очистку на момент at.",
+    "После каждого шага проверять invariants. Права, подтверждённые установки и коммерческие данные сравнивать с состоянием до начала сценария."
+  ],
+  "invariants": {
+    "standard_counters_unchanged": true,
+    "entitlements_unchanged": true,
+    "trusted_accounts_unchanged": true,
+    "commercial_data_unchanged": true,
+    "automatic_deals_created": 0,
+    "automatic_messages_sent": 0,
+    "trusted_links_created": 0
+  },
+  "cases": [
+    {
+      "id": "happy_path",
+      "title": "Клик и подключение дают одну строку FREE. Из трёх сотрудников активны двое. Установлены два виджета.",
+      "steps": [
+        {"at": "2026-12-22T09:00:01Z", "type": "activation.started", "expect": {"http": 202, "result": "accepted", "state": {"row_count": 1, "status": "started", "contact": true, "activated_reported": 0, "new_installations": 0, "external_clients": 0, "reviewed": false, "trust": "unverified"}}},
+        {"at": "2026-12-22T09:02:01Z", "type": "installation.observed", "expect": {"http": 202, "result": "accepted", "state": {"row_count": 1, "status": "installed_reported", "contact": true, "activated_reported": 1, "new_installations": 1, "external_clients": 1, "reviewed": false, "trust": "unverified", "same_row_as": 1}}},
+        {"at": "2026-12-22T09:02:07Z", "type": "account", "expect": {"http": 202, "result": "accepted", "state": {"account_name": "Демо-компания", "timezone": "Europe/Moscow", "same_row_as": 1}}},
+        {"at": "2026-12-22T09:02:09Z", "type": "users", "expect": {"http": 202, "result": "accepted", "state": {"last_full_users_total": 3, "last_full_users_active": 2, "last_full_users_at": "2026-12-22T09:02:08Z"}}},
+        {"at": "2026-12-22T09:02:11Z", "type": "license", "expect": {"http": 202, "result": "accepted", "state": {"tariff_id": 111, "pay_type": "trial", "trial_end": 1799107200, "line": "FREE"}}},
+        {"at": "2026-12-22T09:02:13Z", "type": "widgets", "expect": {"http": 202, "result": "accepted", "state": {"last_full_installed_codes": ["demo_public_notes", "sona_a5x"], "last_full_widgets_at": "2026-12-22T09:02:12Z"}}},
+        {"at": "2026-12-22T09:10:01Z", "type": "usage", "expect": {"http": 202, "result": "accepted", "state": {"same_row_as": 1, "usage_days_utc": ["2026-12-22"], "activated_reported": 1, "row_count": 1}}}
+      ]
+    },
+    {
+      "id": "duplicate",
+      "title": "Повтор с тем же ID и телом не создаёт попытку, клиента или вторую активацию.",
+      "steps": [
+        {"at": "2026-12-22T09:00:01Z", "type": "activation.started", "expect": {"http": 202, "result": "accepted", "state": {"row_count": 1, "status": "started", "contact": true, "activated_reported": 0, "new_installations": 0, "external_clients": 0, "reviewed": false, "trust": "unverified"}}},
+        {"at": "2026-12-22T09:00:02Z", "type": "activation.started", "expect": {"http": 202, "result": "duplicate", "state": {"row_count": 1, "status": "started", "contact": true, "activated_reported": 0, "new_installations": 0, "external_clients": 0, "reviewed": false, "trust": "unverified", "same_row_as": 1}}},
+        {"at": "2026-12-22T09:02:01Z", "type": "installation.observed", "expect": {"http": 202, "result": "accepted", "state": {"row_count": 1, "status": "installed_reported", "contact": true, "activated_reported": 1, "new_installations": 1, "external_clients": 1, "reviewed": false, "trust": "unverified", "same_row_as": 1}}},
+        {"at": "2026-12-22T09:02:02Z", "type": "installation.observed", "expect": {"http": 202, "result": "duplicate", "state": {"row_count": 1, "status": "installed_reported", "contact": true, "activated_reported": 1, "new_installations": 1, "external_clients": 1, "reviewed": false, "trust": "unverified", "same_row_as": 1}}}
+      ]
+    },
+    {
+      "id": "reverse_order",
+      "title": "Подключение пришло раньше клика. Клиент доступен сразу. Поздний клик добавляет контакт без смены статуса.",
+      "steps": [
+        {"at": "2026-12-22T09:02:01Z", "type": "installation.observed", "expect": {"http": 202, "result": "accepted", "state": {"row_count": 1, "status": "installed_reported", "contact": false, "activated_reported": 1, "new_installations": 1, "external_clients": 1, "reviewed": false, "trust": "unverified"}}},
+        {"at": "2026-12-22T09:02:02Z", "type": "activation.started", "expect": {"http": 202, "result": "accepted", "state": {"row_count": 1, "status": "installed_reported", "contact": true, "activated_reported": 1, "new_installations": 1, "external_clients": 1, "reviewed": false, "trust": "unverified", "same_row_as": 1, "contact_name": "Анна Примерова", "contact_phone": "+70000000000"}}}
+      ]
+    },
+    {
+      "id": "event_conflict",
+      "title": "Изменённое тело с прежним ID отклоняется. Исходный контакт сохранён.",
+      "steps": [
+        {"at": "2026-12-22T09:00:01Z", "type": "activation.started", "expect": {"http": 202, "result": "accepted", "state": {"row_count": 1, "status": "started", "contact": true, "activated_reported": 0, "new_installations": 0, "external_clients": 0, "reviewed": false, "trust": "unverified"}}},
+        {"at": "2026-12-22T09:00:02Z", "type": "activation.started", "patch": {"data": {"name": "Иное имя"}}, "expect": {"http": 409, "error_code": "event_conflict", "state": {"row_count": 1, "status": "started", "contact": true, "activated_reported": 0, "new_installations": 0, "external_clients": 0, "reviewed": false, "trust": "unverified", "same_row_as": 1, "contact_name": "Анна Примерова"}}}
+      ]
+    },
+    {
+      "id": "origin_denied",
+      "title": "Посторонний Origin не получает заголовок разрешения. Отказ не резервирует ID события.",
+      "steps": [
+        {"at": "2026-12-22T09:00:01Z", "type": "activation.started", "origin": "https://fixture-2.amocrm.test", "expect": {"http": 403, "absent_headers": ["Access-Control-Allow-Origin"], "state": {"row_count": 0, "contact": false, "activated_reported": 0, "new_installations": 0, "external_clients": 0}}},
+        {"at": "2026-12-22T09:00:02Z", "type": "activation.started", "expect": {"http": 202, "result": "accepted", "state": {"row_count": 1, "status": "started", "contact": true, "activated_reported": 0, "new_installations": 0, "external_clients": 0, "reviewed": false, "trust": "unverified"}}}
+      ]
+    },
+    {
+      "id": "unknown_field",
+      "title": "Лишнее поле вложенного объекта отклоняется до записи. Обычное сообщение с тем же ID можно принять.",
+      "steps": [
+        {"at": "2026-12-22T09:00:01Z", "type": "activation.started", "patch": {"data": {"unexpected": true}}, "expect": {"http": 422, "error_code": "invalid_event", "state": {"row_count": 0, "contact": false, "activated_reported": 0, "new_installations": 0, "external_clients": 0}}},
+        {"at": "2026-12-22T09:00:02Z", "type": "activation.started", "expect": {"http": 202, "result": "accepted", "state": {"row_count": 1, "status": "started", "contact": true, "activated_reported": 0, "new_installations": 0, "external_clients": 0, "reviewed": false, "trust": "unverified"}}}
+      ]
+    },
+    {
+      "id": "partial",
+      "title": "Частичные списки сотрудников и виджетов сохраняют прежние полные данные, время и счётчики.",
+      "steps": [
+        {"at": "2026-12-22T09:02:01Z", "type": "installation.observed", "expect": {"http": 202, "result": "accepted", "state": {"row_count": 1, "status": "installed_reported", "contact": false, "activated_reported": 1, "new_installations": 1, "external_clients": 1, "reviewed": false, "trust": "unverified"}}},
+        {"at": "2026-12-22T09:02:09Z", "type": "users", "expect": {"http": 202, "result": "accepted", "state": {"last_full_users_total": 3, "last_full_users_active": 2, "last_full_users_at": "2026-12-22T09:02:08Z"}}},
+        {"at": "2026-12-22T09:02:13Z", "type": "widgets", "expect": {"http": 202, "result": "accepted", "state": {"last_full_installed_codes": ["demo_public_notes", "sona_a5x"], "last_full_widgets_at": "2026-12-22T09:02:12Z"}}},
+        {"at": "2026-12-22T09:02:21Z", "type": "users", "patch": {"event_id": "bbaabeef-6430-4892-9ab4-000000000001", "observed_at": "2026-12-22T09:02:20Z", "data": {"complete": false, "items": [{"id": "10001", "name": "Анна Примерова"}]}}, "expect": {"http": 202, "result": "accepted", "state": {"users_partial": true, "last_full_users_total": 3, "last_full_users_active": 2, "last_full_users_at": "2026-12-22T09:02:08Z"}}},
+        {"at": "2026-12-22T09:02:23Z", "type": "widgets", "patch": {"event_id": "bbaabeef-6430-4892-9ab4-000000000002", "observed_at": "2026-12-22T09:02:22Z", "data": {"complete": false, "items": []}}, "expect": {"http": 202, "result": "accepted", "state": {"widgets_partial": true, "last_full_installed_codes": ["demo_public_notes", "sona_a5x"], "last_full_widgets_at": "2026-12-22T09:02:12Z"}}}
+      ]
+    },
+    {
+      "id": "source_error",
+      "title": "Сбой чтения сотрудников не обнуляет состав и не меняет статус установки.",
+      "steps": [
+        {"at": "2026-12-22T09:02:01Z", "type": "installation.observed", "expect": {"http": 202, "result": "accepted", "state": {"row_count": 1, "status": "installed_reported", "contact": false, "activated_reported": 1, "new_installations": 1, "external_clients": 1, "reviewed": false, "trust": "unverified"}}},
+        {"at": "2026-12-22T09:02:09Z", "type": "users", "expect": {"http": 202, "result": "accepted", "state": {"last_full_users_total": 3, "last_full_users_active": 2, "last_full_users_at": "2026-12-22T09:02:08Z"}}},
+        {"at": "2026-12-23T09:02:09Z", "type": "source_error", "expect": {"http": 202, "result": "accepted", "state": {"users_error": "timeout", "last_full_users_total": 3, "last_full_users_active": 2, "last_full_users_at": "2026-12-22T09:02:08Z", "status": "installed_reported", "external_clients": 1, "same_row_as": 1}}}
+      ]
+    },
+    {
+      "id": "stale_snapshot",
+      "title": "Устаревший полный снимок не затирает более свежий список.",
+      "steps": [
+        {"at": "2026-12-22T09:02:01Z", "type": "installation.observed", "expect": {"http": 202, "result": "accepted", "state": {"row_count": 1, "status": "installed_reported", "contact": false, "activated_reported": 1, "new_installations": 1, "external_clients": 1, "reviewed": false, "trust": "unverified"}}},
+        {"at": "2026-12-22T09:02:09Z", "type": "users", "expect": {"http": 202, "result": "accepted", "state": {"last_full_users_total": 3, "last_full_users_active": 2, "last_full_users_at": "2026-12-22T09:02:08Z"}}},
+        {"at": "2026-12-22T09:02:19Z", "type": "users", "patch": {"event_id": "bbaabeef-6430-4892-9ab4-000000000003", "observed_at": "2026-12-22T09:02:04Z", "data": {"complete": true, "items": []}}, "expect": {"http": 202, "result": "stale", "state": {"last_full_users_total": 3, "last_full_users_active": 2, "last_full_users_at": "2026-12-22T09:02:08Z"}}}
+      ]
+    },
+    {
+      "id": "existing",
+      "title": "Старая установка без стартового клика отображается без контакта и без прироста новых установок.",
+      "steps": [
+        {"at": "2026-12-22T09:02:01Z", "type": "installation.observed", "patch": {"data": {"mode": "existing"}}, "expect": {"http": 202, "result": "accepted", "state": {"row_count": 1, "status": "installed_reported", "contact": false, "activated_reported": 1, "new_installations": 0, "external_clients": 1, "reviewed": false, "trust": "unverified"}}},
+        {"at": "2026-12-22T09:02:31Z", "type": "installation.observed", "patch": {"event_id": "bbaabeef-6430-4892-9ab4-000000000004", "observed_at": "2026-12-22T09:02:30Z", "data": {"mode": "existing"}, "attempt_id": "bbaabeef-6430-4892-9ab4-000000000005", "amo_user_id": "10002"}, "expect": {"http": 202, "result": "accepted", "state": {"row_count": 1, "status": "installed_reported", "contact": false, "activated_reported": 1, "new_installations": 0, "external_clients": 1, "reviewed": false, "trust": "unverified", "same_row_as": 1}}}
+      ]
+    },
+    {
+      "id": "manager_review",
+      "title": "Отметка и возврат меняют только обработку менеджером. Без одного из двух прав изменение отклоняется.",
+      "steps": [
+        {"at": "2026-12-22T09:02:01Z", "type": "installation.observed", "expect": {"http": 202, "result": "accepted", "state": {"row_count": 1, "status": "installed_reported", "contact": false, "activated_reported": 1, "new_installations": 1, "external_clients": 1, "reviewed": false, "trust": "unverified"}}},
+        {"at": "2026-12-22T09:02:02Z", "op": "review", "reviewed": true, "grants": ["clients.read"], "expect": {"http": 403, "state": {"status": "installed_reported", "reviewed": false, "trust": "unverified", "same_row_as": 1, "activated_reported": 1, "external_clients": 1}}},
+        {"at": "2026-12-22T09:02:03Z", "op": "review", "reviewed": true, "grants": ["clients.write"], "expect": {"http": 403, "state": {"status": "installed_reported", "reviewed": false, "trust": "unverified", "same_row_as": 1, "activated_reported": 1, "external_clients": 1}}},
+        {"at": "2026-12-22T09:02:04Z", "op": "review", "reviewed": true, "grants": ["clients.read", "clients.write"], "expect": {"http": 200, "state": {"status": "installed_reported", "reviewed": true, "trust": "unverified", "same_row_as": 1, "activated_reported": 1, "external_clients": 1}}},
+        {"at": "2026-12-22T09:02:05Z", "op": "review", "reviewed": false, "grants": ["clients.read", "clients.write"], "expect": {"http": 200, "state": {"status": "installed_reported", "reviewed": false, "trust": "unverified", "same_row_as": 1, "activated_reported": 1, "external_clients": 1}}}
+      ]
+    },
+    {
+      "id": "started_expiry",
+      "title": "Повтор не продлевает срок. Ровно через 24 часа после первого приёма незавершённая попытка и контакт удаляются.",
+      "steps": [
+        {"at": "2026-12-22T09:00:07Z", "type": "activation.started", "expect": {"http": 202, "result": "accepted", "state": {"row_count": 1, "status": "started", "contact": true, "activated_reported": 0, "new_installations": 0, "external_clients": 0, "reviewed": false, "trust": "unverified"}}},
+        {"at": "2026-12-22T10:00:00Z", "type": "activation.started", "expect": {"http": 202, "result": "duplicate", "state": {"row_count": 1, "status": "started", "contact": true, "activated_reported": 0, "new_installations": 0, "external_clients": 0, "reviewed": false, "trust": "unverified", "same_row_as": 1}}},
+        {"at": "2026-12-23T09:00:06Z", "op": "expire", "expect": {"state": {"row_count": 1, "status": "started", "contact": true, "activated_reported": 0, "new_installations": 0, "external_clients": 0, "reviewed": false, "trust": "unverified", "same_row_as": 1}}},
+        {"at": "2026-12-23T09:00:07Z", "op": "expire", "expect": {"state": {"row_count": 0, "contact": false, "activated_reported": 0, "new_installations": 0, "external_clients": 0, "pending_contact_retained": false}}}
+      ]
+    },
+    {
+      "id": "usage_utc",
+      "title": "Разные ID в один день дают один день использования. В полночь UTC начинается второй.",
+      "steps": [
+        {"at": "2026-12-22T09:02:01Z", "type": "installation.observed", "expect": {"http": 202, "result": "accepted", "state": {"row_count": 1, "status": "installed_reported", "contact": false, "activated_reported": 1, "new_installations": 1, "external_clients": 1, "reviewed": false, "trust": "unverified"}}},
+        {"at": "2026-12-22T09:10:01Z", "type": "usage", "expect": {"http": 202, "result": "accepted", "state": {"usage_days_utc": ["2026-12-22"]}}},
+        {"at": "2026-12-22T23:59:59Z", "type": "usage", "patch": {"event_id": "bbaabeef-6430-4892-9ab4-000000000006", "observed_at": "2026-12-22T23:59:59Z"}, "expect": {"http": 202, "result": "accepted", "state": {"usage_days_utc": ["2026-12-22"]}}},
+        {"at": "2026-12-23T00:00:00Z", "type": "usage", "patch": {"event_id": "bbaabeef-6430-4892-9ab4-000000000007", "observed_at": "2026-12-23T00:00:00Z"}, "expect": {"http": 202, "result": "accepted", "state": {"usage_days_utc": ["2026-12-22", "2026-12-23"], "activated_reported": 1, "row_count": 1}}}
+      ]
+    }
+  ]
+}

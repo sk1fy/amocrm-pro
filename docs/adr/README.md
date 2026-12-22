@@ -106,3 +106,5 @@ scope belongs in GitHub Issues.
 
 - [0081. Срок действия дополнительных мест](0081-partner-packages.md).
 - [0082. Снимок для событий партнёра](0082-partner-notice-snapshot.md).
+
+- [0083. События Соны из браузера](0083-external-widget-observations.md).
