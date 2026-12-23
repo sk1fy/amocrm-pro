@@ -155,7 +155,8 @@ func applyExternal(ctx context.Context, tx pgx.Tx, e sona.Event, at time.Time, a
 		}
 		_, err = tx.Exec(ctx, `UPDATE platform_external.attempts SET name=$2,phone=$3,started_at=$4,started_observed_at=$5 WHERE id=$1`, e.AttemptID, data.Name, data.Phone, at, e.ObservedAt)
 		if err == nil && a.Installed != nil {
-			_, err = tx.Exec(ctx, `UPDATE platform_external.accounts SET version=version+1 WHERE id=$1`, id)
+			_, err = tx.Exec(ctx, `UPDATE platform_external.accounts SET contact_attempt_id=$2,version=version+1
+ WHERE id=$1 AND contact_attempt_id IS NULL`, id, e.AttemptID)
 		}
 		changed = true
 	case "installation.observed":
@@ -167,12 +168,17 @@ func applyExternal(ctx context.Context, tx pgx.Tx, e sona.Event, at time.Time, a
 				return false, err
 			}
 		}
+		var contactAttempt *uuid.UUID
+		if a.Phone != nil && !a.Expired {
+			contactAttempt = &e.AttemptID
+		}
 		_, err = tx.Exec(ctx, `UPDATE platform_external.accounts SET installed_at=COALESCE(installed_at,$2),
  installed_observed_at=COALESCE(installed_observed_at,$3),last_installed_at=greatest(last_installed_at,$2),
- mode=COALESCE(mode,$4),version=version+CASE WHEN installed_at IS NULL OR $6 THEN 1 ELSE 0 END,
+ mode=COALESCE(mode,$4),contact_attempt_id=COALESCE(contact_attempt_id,$6::uuid),
+ version=version+CASE WHEN installed_at IS NULL OR (contact_attempt_id IS NULL AND $6::uuid IS NOT NULL) THEN 1 ELSE 0 END,
  widget_version=CASE WHEN $5<>'' AND (version_at IS NULL OR version_at<=$3) THEN $5 ELSE widget_version END,
  version_at=CASE WHEN $5<>'' THEN greatest(version_at,$3) ELSE version_at END WHERE id=$1`,
-			id, at, e.ObservedAt, data.Mode, data.Version, a.Started != nil && a.Installed == nil)
+			id, at, e.ObservedAt, data.Mode, data.Version, contactAttempt)
 		changed = !installed
 	case "usage":
 		tag, usageErr := tx.Exec(ctx, `INSERT INTO platform_external.usage_days(external_id,attempt_id,day) VALUES($1,$2,$3) ON CONFLICT DO NOTHING`, id, pending, e.ObservedAt.UTC().Format(time.DateOnly))

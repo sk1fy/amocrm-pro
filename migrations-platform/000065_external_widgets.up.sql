@@ -66,6 +66,12 @@ CREATE INDEX external_contact ON platform_external.attempts(external_id,installe
 CREATE INDEX external_phone ON platform_external.attempts(phone) WHERE phone IS NOT NULL;
 CREATE INDEX external_start ON platform_external.attempts(started_at) WHERE started_at IS NOT NULL;
 
+-- The first completed attempt with a contact owns it, even if receipts tie.
+ALTER TABLE platform_external.accounts
+    ADD COLUMN contact_attempt_id uuid,
+    ADD CHECK (contact_attempt_id IS NULL OR installed_at IS NOT NULL),
+    ADD FOREIGN KEY (id,contact_attempt_id) REFERENCES platform_external.attempts(external_id,id);
+
 -- At most one immutable, bounded JSON snapshot for each component and slot.
 -- A null attempt_id denotes the published projection. Errors, partial snapshots
 -- and individual licence fields have independent clocks.
@@ -160,10 +166,10 @@ JOIN platform_lifecycle.products p ON p.id=a.product_id AND p.line='FREE' AND p.
 LEFT JOIN LATERAL (
     SELECT started_at,started_observed_at,first_at,name,phone
     FROM platform_external.attempts t
-    WHERE t.external_id=a.id AND ((a.installed_at IS NOT NULL AND t.installed_at IS NOT NULL)
+    WHERE t.external_id=a.id AND ((t.id=a.contact_attempt_id AND t.installed_at IS NOT NULL)
         OR (a.installed_at IS NULL AND t.started_at IS NOT NULL AND NOT t.expired
              AND t.first_at>statement_timestamp()-interval '24 hours'))
-    ORDER BY (t.phone IS NOT NULL) DESC, greatest(t.installed_at,t.started_at), t.id LIMIT 1
+    ORDER BY t.started_at,t.id LIMIT 1
 ) t ON true
 LEFT JOIN platform_manager.visible_accounts v ON v.amo_account_id=a.amo_account_id
 LEFT JOIN platform_manager.observed_account_identities i USING (account_id)

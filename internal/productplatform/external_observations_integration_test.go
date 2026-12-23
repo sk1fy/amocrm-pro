@@ -44,12 +44,18 @@ func TestSonaObservations(t *testing.T) {
 	send(examples[7], 7, "accepted")
 	send(examples[3], 8, "accepted")
 	other := examples[1]
-	other.AttemptID = uuid.New()
+	// All receipts have the same server timestamp. Both later attempts sort
+	// before the original UUID and must leave its contact and version intact.
+	other.AttemptID = uuid.MustParse("11111111-1111-4111-8111-111111111111")
 	send(other, 9, "accepted")
 	click := examples[0]
 	click.AttemptID = other.AttemptID
 	click.Data = json.RawMessage(`{"name":"Другой сотрудник","phone":"+70000000001"}`)
 	send(click, 10, "accepted")
+	other.AttemptID = uuid.MustParse("22222222-2222-4222-8222-222222222222")
+	click.AttemptID = other.AttemptID
+	send(click, 11, "accepted")
+	send(other, 12, "accepted")
 	bad := examples[0]
 	bad.EventID = uuid.New()
 	bad.AmoUserID = "9999"
@@ -64,6 +70,9 @@ func TestSonaObservations(t *testing.T) {
 	row := managerJSON[externalInstallation](t, page.Items[0])
 	if row.Contact == nil || row.Contact.Phone != "+70000000000" {
 		t.Fatal("another attempt replaced the selected contact")
+	}
+	if row.Version != 2 {
+		t.Fatalf("unexpected review version after later attempts: %d", row.Version)
 	}
 	tx, err := h.pool.Begin(ctx)
 	mustManager(t, err)
