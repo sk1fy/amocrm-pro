@@ -1,0 +1,151 @@
+[
+  {
+    "event_id": "9e8cbfd3-6bf5-4c52-be4a-ee3c7bbb52d2",
+    "attempt_id": "91d089b8-4a98-41f8-b4ef-4926ca954def",
+    "type": "activation.started",
+    "amo_account_id": "12345678",
+    "amo_user_id": "10001",
+    "domain": "fixture-1.amocrm.test",
+    "observed_at": "2026-12-22T09:00:00Z",
+    "consent_version": "sona-rakurs-v2",
+    "data": {
+      "name": "Анна Примерова",
+      "phone": "+70000000000"
+    }
+  },
+  {
+    "event_id": "4f82c145-d42c-42db-acac-f657dd3787d9",
+    "attempt_id": "91d089b8-4a98-41f8-b4ef-4926ca954def",
+    "type": "installation.observed",
+    "amo_account_id": "12345678",
+    "amo_user_id": "10001",
+    "domain": "fixture-1.amocrm.test",
+    "observed_at": "2026-12-22T09:02:00Z",
+    "consent_version": "sona-rakurs-v2",
+    "data": {
+      "stage": "installed",
+      "mode": "new",
+      "version": "1.0.7"
+    }
+  },
+  {
+    "event_id": "1a78f838-655c-40b6-8d90-f4eeb17bd8f7",
+    "attempt_id": "91d089b8-4a98-41f8-b4ef-4926ca954def",
+    "type": "account",
+    "amo_account_id": "12345678",
+    "amo_user_id": "10001",
+    "domain": "fixture-1.amocrm.test",
+    "observed_at": "2026-12-22T09:02:06Z",
+    "consent_version": "sona-rakurs-v2",
+    "data": {
+      "name": "Демо-компания",
+      "timezone": "Europe/Moscow"
+    }
+  },
+  {
+    "event_id": "90ffd6d1-af22-48e4-9961-ac5c5d6e3d60",
+    "attempt_id": "91d089b8-4a98-41f8-b4ef-4926ca954def",
+    "type": "users",
+    "amo_account_id": "12345678",
+    "amo_user_id": "10001",
+    "domain": "fixture-1.amocrm.test",
+    "observed_at": "2026-12-22T09:02:08Z",
+    "consent_version": "sona-rakurs-v2",
+    "data": {
+      "complete": true,
+      "items": [
+        {
+          "id": "10001",
+          "name": "Анна Примерова",
+          "is_active": true,
+          "is_admin": false
+        },
+        {
+          "id": "10002",
+          "name": "Илья Тестов",
+          "is_active": true,
+          "is_admin": true
+        },
+        {
+          "id": "10003",
+          "name": "Мария Образцова",
+          "is_active": false,
+          "is_admin": false
+        }
+      ]
+    }
+  },
+  {
+    "event_id": "fb669532-2908-46e4-8798-6def5efa45d2",
+    "attempt_id": "91d089b8-4a98-41f8-b4ef-4926ca954def",
+    "type": "license",
+    "amo_account_id": "12345678",
+    "amo_user_id": "10001",
+    "domain": "fixture-1.amocrm.test",
+    "observed_at": "2026-12-22T09:02:10Z",
+    "consent_version": "sona-rakurs-v2",
+    "data": {
+      "tariff_id": 111,
+      "tariffName": "Демо-тариф",
+      "pay_type": "trial",
+      "trial_end": 1799107200
+    }
+  },
+  {
+    "event_id": "0e981dc1-4551-4efa-a77c-0cb8233134a9",
+    "attempt_id": "91d089b8-4a98-41f8-b4ef-4926ca954def",
+    "type": "widgets",
+    "amo_account_id": "12345678",
+    "amo_user_id": "10001",
+    "domain": "fixture-1.amocrm.test",
+    "observed_at": "2026-12-22T09:02:12Z",
+    "consent_version": "sona-rakurs-v2",
+    "data": {
+      "complete": true,
+      "catalog_version": "demo-2026-12-22",
+      "items": [
+        {
+          "code": "sona_a5x",
+          "is_active_in_account": true,
+          "version": "1.0.7"
+        },
+        {
+          "code": "demo_public_notes",
+          "is_active_in_account": true,
+          "version": "2.1.0"
+        },
+        {
+          "code": "demo_public_filters",
+          "is_active_in_account": false
+        }
+      ]
+    }
+  },
+  {
+    "event_id": "719625ad-22c5-4598-8c07-fed96665186d",
+    "attempt_id": "91d089b8-4a98-41f8-b4ef-4926ca954def",
+    "type": "usage",
+    "amo_account_id": "12345678",
+    "amo_user_id": "10001",
+    "domain": "fixture-1.amocrm.test",
+    "observed_at": "2026-12-22T09:10:00Z",
+    "consent_version": "sona-rakurs-v2",
+    "data": {
+      "feature": "sona_result_viewed"
+    }
+  },
+  {
+    "event_id": "ce16bf03-7ea4-402e-ad18-bf3289642055",
+    "attempt_id": "91d089b8-4a98-41f8-b4ef-4926ca954def",
+    "type": "source_error",
+    "amo_account_id": "12345678",
+    "amo_user_id": "10001",
+    "domain": "fixture-1.amocrm.test",
+    "observed_at": "2026-12-23T09:02:08Z",
+    "consent_version": "sona-rakurs-v2",
+    "data": {
+      "component": "users",
+      "reason": "timeout"
+    }
+  }
+]

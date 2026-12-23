@@ -252,30 +252,9 @@ func (s managerStore) accountSnapshot(ctx context.Context, actor managerActor, f
 	if _, err = tx.Exec(ctx, `UPDATE platform_manager.account_snapshot_admission SET marker=NOT marker WHERE id`); err != nil {
 		return page, accountSeek{}, err
 	}
-	args := []any{f.Q, f.Classification, f.Product, f.LicenseBefore, f.UsersMin, f.UsersMax, f.DataGroup, f.Tariff, f.RenewalChannel, f.LicenseFrom, f.LicenseTo}
-	var activationArgs []any
-	var activationPredicate string
-	if page.ActivationPhone != nil {
-		activationArgs = []any{*page.ActivationPhone}
-		activationPredicate = ` AND a.account_id IN (
-			WITH matching AS MATERIALIZED (
-				SELECT DISTINCT inst.account_id` + visibleActivationContacts + `
-				WHERE contact.phone=$13
-			)
-			SELECT account_id FROM matching
-		)`
-	}
-	filterArgs, predicate, err := portraitAccountListPredicate(ctx, tx, f.Portrait, len(args)+len(activationArgs)+2)
+	from, listArgs, err := accountSelection(ctx, tx, f, page)
 	if err != nil {
 		return page, accountSeek{}, err
-	}
-	from := accountListJoins
-	if f.Portrait != nil {
-		from += ` LEFT JOIN platform_manager.account_portraits pf ON pf.account_id=a.account_id `
-	}
-	from += accountListWhere + activationPredicate + predicate
-	listArgs := func(limitOrSnapshot any) []any {
-		return append(append(append(args, limitOrSnapshot), activationArgs...), filterArgs...)
 	}
 	err = tx.QueryRow(ctx, `
 		SELECT transaction_timestamp(),count(*)::integer
@@ -507,4 +486,33 @@ func accountReadError(err error) error {
 		return errManagerNotFound
 	}
 	return err
+}
+
+func accountSelection(ctx context.Context, tx pgx.Tx, f accountFilters, page accountPage) (string, func(any) []any, error) {
+	args := []any{f.Q, f.Classification, f.Product, f.LicenseBefore, f.UsersMin, f.UsersMax, f.DataGroup, f.Tariff, f.RenewalChannel, f.LicenseFrom, f.LicenseTo}
+	var activationArgs []any
+	var activationPredicate string
+	if page.ActivationPhone != nil {
+		activationArgs = []any{*page.ActivationPhone}
+		activationPredicate = ` AND a.account_id IN (
+			WITH matching AS MATERIALIZED (
+				SELECT DISTINCT inst.account_id` + visibleActivationContacts + `
+				WHERE contact.phone=$13
+			)
+			SELECT account_id FROM matching
+		)`
+	}
+	filterArgs, predicate, err := portraitAccountListPredicate(ctx, tx, f.Portrait, len(args)+len(activationArgs)+2)
+	if err != nil {
+		return "", nil, err
+	}
+	from := accountListJoins
+	if f.Portrait != nil {
+		from += ` LEFT JOIN platform_manager.account_portraits pf ON pf.account_id=a.account_id `
+	}
+	from += accountListWhere + activationPredicate + predicate
+	listArgs := func(limitOrSnapshot any) []any {
+		return append(append(append(args, limitOrSnapshot), activationArgs...), filterArgs...)
+	}
+	return from, listArgs, nil
 }

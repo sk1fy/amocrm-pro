@@ -363,52 +363,10 @@ func (s managerStore) list(ctx context.Context, actor managerActor, filters inst
 		return page, installationSeek{}, err
 	}
 	page.SnapshotAt = page.SnapshotAt.UTC()
-	args := []any{filters.Q, filters.Kind, filters.LastLifecycle, filters.Product, filters.Line, filters.Activation,
-		filters.Access, filters.start, filters.before, page.SnapshotAt, filters.Account, filters.Lifecycle}
-	const reviewMatch = `($13='' OR (inst.kind<>'observed' AND (reviewed_by IS NOT NULL) = ($13='reviewed')))`
-	args = append(args, filters.Review, filters.Authorization)
-	var selected, opposite int
-	if err := tx.QueryRow(ctx, `SELECT count(*) FILTER(WHERE `+reviewMatch+`), count(*) FILTER(WHERE NOT `+reviewMatch+`)
-		`+installationFilterFrom+installationListWhere+` AND ($13='' OR inst.kind<>'observed')`, args...).Scan(&selected, &opposite); err != nil {
-		return page, installationSeek{}, err
-	}
-	if selected > managerSnapshotRows {
-		return page, installationSeek{}, errManagerQueryTooBroad
-	}
-	sortExpr := installationSortExpr(filters.Sort)
-	rows, err := tx.Query(ctx, `SELECT `+installationColumns+installationFrom+installationListWhere+`
-		AND `+reviewMatch+`
-		ORDER BY `+installationOrder(filters.Ascending, sortExpr, "inst.id")+` LIMIT $15`,
-		append(args, managerSnapshotRows+1)...)
+	items, err := matchingInstallations(ctx, tx, filters, &page)
 	if err != nil {
 		return page, installationSeek{}, err
 	}
-	items, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (managerInstallation, error) {
-		return scanManagerInstallation(row, page.SnapshotAt, filters.requireKnownTariff)
-	})
-	if err != nil {
-		return page, installationSeek{}, err
-	}
-	if len(items) > managerSnapshotRows {
-		return page, installationSeek{}, errManagerQueryTooBroad
-	}
-	page.Summary.Total = len(items)
-	for _, item := range items {
-		if item.Review.Reviewed {
-			page.Summary.Reviewed++
-		}
-	}
-	page.Summary.Unreviewed = page.Summary.Total - page.Summary.Reviewed
-	counts := page.Summary
-	if filters.Review != "" {
-		counts.Total += opposite
-		if filters.Review == "reviewed" {
-			counts.Unreviewed = opposite
-		} else {
-			counts.Reviewed = opposite
-		}
-	}
-	page.QueueCounts = &counts
 	page.Items = append(page.Items, items[:min(len(items), filters.Limit)]...)
 	if filters.Account == nil {
 		if err := loadActivationPhoneAccountCounts(ctx, tx, page.Items); err != nil {
@@ -579,4 +537,54 @@ func (s managerStore) saveInstallationSnapshot(ctx context.Context, id uuid.UUID
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+func matchingInstallations(ctx context.Context, tx pgx.Tx, filters installationFilters, page *installationPage) ([]managerInstallation, error) {
+	args := []any{filters.Q, filters.Kind, filters.LastLifecycle, filters.Product, filters.Line, filters.Activation,
+		filters.Access, filters.start, filters.before, page.SnapshotAt, filters.Account, filters.Lifecycle}
+	const reviewMatch = `($13='' OR (inst.kind<>'observed' AND (reviewed_by IS NOT NULL) = ($13='reviewed')))`
+	args = append(args, filters.Review, filters.Authorization)
+	var selected, opposite int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FILTER(WHERE `+reviewMatch+`), count(*) FILTER(WHERE NOT `+reviewMatch+`)
+		`+installationFilterFrom+installationListWhere+` AND ($13='' OR inst.kind<>'observed')`, args...).Scan(&selected, &opposite); err != nil {
+		return nil, err
+	}
+	if selected > managerSnapshotRows {
+		return nil, errManagerQueryTooBroad
+	}
+	sortExpr := installationSortExpr(filters.Sort)
+	rows, err := tx.Query(ctx, `SELECT `+installationColumns+installationFrom+installationListWhere+`
+		AND `+reviewMatch+`
+		ORDER BY `+installationOrder(filters.Ascending, sortExpr, "inst.id")+` LIMIT $15`,
+		append(args, managerSnapshotRows+1)...)
+	if err != nil {
+		return nil, err
+	}
+	items, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (managerInstallation, error) {
+		return scanManagerInstallation(row, page.SnapshotAt, filters.requireKnownTariff)
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(items) > managerSnapshotRows {
+		return nil, errManagerQueryTooBroad
+	}
+	page.Summary.Total = len(items)
+	for _, item := range items {
+		if item.Review.Reviewed {
+			page.Summary.Reviewed++
+		}
+	}
+	page.Summary.Unreviewed = page.Summary.Total - page.Summary.Reviewed
+	counts := page.Summary
+	if filters.Review != "" {
+		counts.Total += opposite
+		if filters.Review == "reviewed" {
+			counts.Unreviewed = opposite
+		} else {
+			counts.Reviewed = opposite
+		}
+	}
+	page.QueueCounts = &counts
+	return items, nil
 }

@@ -24,6 +24,7 @@ import (
 )
 
 type ManagerOptions struct {
+	External              *ExternalOptions
 	cursorKey             []byte
 	zone                  *time.Location
 	RequireKnownTariff    bool
@@ -87,6 +88,7 @@ func ManagerHandler(pool *pgxpool.Pool, options *ManagerOptions, accountGateway 
 	mux.HandleFunc("GET "+managerPath+"amo-market/settings", managerAuthorized("configuration.manage", false, api.getAmoMarketSettings))
 	mux.HandleFunc("PUT "+managerPath+"amo-market/settings", managerAuthorized("configuration.manage", true, api.setAmoMarketSettings))
 	mux.HandleFunc("GET "+marketSnapshotsPath, api.amoMarketSnapshots)
+	registerExternalManagers(mux, api)
 	registerManagerPortrait(mux, api)
 	registerManagerProducts(mux, api)
 	registerManagerCompanies(mux, api)
@@ -242,6 +244,9 @@ func (m managerHTTP) receipt(w http.ResponseWriter, r *http.Request, env manager
 		return
 	}
 	receipt, err := m.store.receipt(r.Context(), id, env.Actor)
+	if errors.Is(err, errManagerNotFound) && m.externalAllowed(env.Actor) {
+		receipt, err = m.externalReceipt(r.Context(), id, env.Actor)
+	}
 	if errors.Is(err, errManagerNotFound) {
 		op, lookup := m.store.readDealOperation(r.Context(), id, env.Actor.Subject)
 		if lookup == nil {

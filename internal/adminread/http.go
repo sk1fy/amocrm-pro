@@ -16,6 +16,7 @@ import (
 )
 
 type Dependencies struct {
+	Sona           SonaDiagnostics
 	Pool           *pgxpool.Pool
 	Timeout        time.Duration
 	Token          string
@@ -26,6 +27,7 @@ type Dependencies struct {
 }
 
 type handler struct {
+	sona     SonaDiagnostics
 	store    *store
 	token    string
 	logger   *slog.Logger
@@ -36,6 +38,7 @@ type handler struct {
 
 func Register(router chi.Router, deps Dependencies) {
 	h := &handler{
+		sona:     deps.Sona,
 		store:    &store{pool: deps.Pool, timeout: deps.Timeout},
 		token:    deps.Token,
 		logger:   deps.Logger,
@@ -71,6 +74,8 @@ func (h *handler) routeHandler(route apicontract.Route) http.HandlerFunc {
 		return h.listDeliveries
 	case apicontract.AdminIntegrations.Path:
 		return h.listIntegrations
+	case apicontract.AdminExternalWidgets.Path, apicontract.AdminAccountExternalWidgets.Path:
+		return h.externalWidgets
 	case apicontract.AdminIntegration.Path:
 		return h.getIntegration
 	case apicontract.AdminJobs.Path:
