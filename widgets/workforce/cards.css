@@ -1,0 +1,182 @@
+/* The host can change width as the amoCRM sidebar opens and closes. */
+.groupsHome .cards {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 350px), 1fr));
+  align-items: stretch;
+}
+.groupsHome .cards > .empty {
+  grid-column: 1 / -1;
+}
+.groupsHome .cards .gcard {
+  container: group-card / inline-size;
+  padding: clamp(16px, 1.8cqw, 22px);
+}
+.groupsHome .cards .gcard:only-child {
+  max-width: 660px;
+}
+.gcard .gc-heading,
+.gcard .gc-route,
+.gcard .gc-hours,
+.gcard .gc-hours span,
+.gcard .gc-footer,
+.gcard .gc-team,
+.gcard .gc-avatars,
+.gcard .gc-buttons {
+  display: flex;
+  align-items: center;
+}
+.gcard .gc-heading,
+.gcard .gc-footer {
+  justify-content: space-between;
+  gap: 10px;
+}
+.gcard .gc-heading {
+  align-items: flex-start;
+}
+.gcard .gc-heading h2 {
+  font-size: 17px;
+  line-height: 25px;
+  overflow-wrap: anywhere;
+}
+.gcard .gc-route,
+.gcard .gc-hours,
+.gcard .gc-team {
+  color: var(--mut);
+  font-size: 13px;
+}
+.gcard .gc-route {
+  margin: 6px 0 17px;
+  gap: 5px;
+  align-items: flex-start;
+  overflow-wrap: anywhere;
+}
+.gcard .gc-route svg {
+  width: 14px;
+  height: 18px;
+  color: #94a3b8;
+}
+.gcard .gc-metrics {
+  margin: auto 0 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr 1.2fr;
+  background: var(--soft);
+  border-radius: 12px;
+  padding: 13px 0;
+}
+.gcard .gc-metrics > div {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 0 clamp(8px, 3.4cqw, 20px);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.gcard .gc-metrics > div + div {
+  border-left: 1px solid var(--line);
+}
+.gcard .gc-metrics dt {
+  font-size: 12px;
+  color: var(--mut);
+}
+.gcard .gc-metrics dd {
+  margin: auto 0 0;
+  font-size: 21px;
+  font-weight: 650;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+.gcard .gc-metrics dd span {
+  color: var(--mut);
+  font-size: 15px;
+  font-weight: 500;
+}
+.gcard .gc-hours {
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  margin: 15px 0;
+}
+.gcard .gc-hours span {
+  gap: 6px;
+}
+.gcard .gc-hours svg {
+  width: 16px;
+  height: 16px;
+}
+.gcard .gc-footer {
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+  flex-wrap: wrap;
+}
+.gcard .gc-team {
+  gap: 8px;
+  font-size: 12px;
+}
+.gcard .gc-avatars .avatar {
+  width: 32px;
+  height: 32px;
+  border: 2px solid white;
+  font-size: 10px;
+}
+.gcard .gc-avatars .avatar + .avatar {
+  margin-left: -8px;
+}
+.gcard .gc-avatars .avatar.gc-overflow {
+  display: inline-grid;
+  background: #edf2f7;
+  color: #475569;
+  width: auto;
+  min-width: 32px;
+  padding-inline: 5px;
+  border-radius: 20px;
+}
+.gcard .gc-buttons {
+  margin-left: auto;
+  gap: 8px;
+}
+.gcard .gc-buttons .gc-settings {
+  position: relative;
+  z-index: 1;
+  width: 36px;
+  padding: 0;
+  color: #52647c;
+}
+.gcard .gc-buttons .open {
+  flex-direction: row-reverse;
+  border-color: transparent;
+  background: var(--pale);
+  color: var(--teal);
+  font-weight: 600;
+}
+.gcard .gc-buttons .open:hover,
+.gcard .gc-buttons .gc-settings:hover {
+  color: var(--teal);
+  border-color: #bbe2df;
+  background: #ddeeec;
+}
+@container group-card (max-width: 335px) {
+  .gcard .gc-team > span:last-child {
+    display: none;
+  }
+  .gcard .gc-hours {
+    font-size: 12px;
+    column-gap: 12px;
+  }
+  .gcard .gc-metrics > div {
+    padding-inline: 7px;
+  }
+}
+@container group-card (max-width: 275px) {
+  .gcard .gc-heading {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .gcard .gc-buttons {
+    width: 100%;
+  }
+  .gcard .gc-buttons .open {
+    flex: 1;
+  }
+  .gcard .gc-team > span:last-child {
+    display: inline;
+  }
+}

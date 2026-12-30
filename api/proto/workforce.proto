@@ -1,0 +1,95 @@
+syntax = "proto3";
+package amocrm.services.v1;
+option go_package = "github.com/sk1fy/amocrm-pro/internal/servicerpc/pb";
+
+service Workforce {
+  rpc Bootstrap(WorkforceActor) returns (WorkforceView);
+  rpc References(WorkforceActor) returns (WorkforceReferences);
+  rpc Save(WorkforceCommand) returns (WorkforceRevision);
+  rpc Ingest(WorkforceDelivery) returns (WorkforceEmpty);
+}
+service WorkforceGateway {
+  rpc Directory(WorkforceActor) returns (WorkforceReferences);
+  rpc Check(WorkforceScope) returns (WorkforceEmpty);
+  rpc Refresh(WorkforceScope) returns (WorkforceReferences);
+  rpc Observe(WorkforceQuery) returns (WorkforceLead);
+  rpc StageLoad(WorkforceStage) returns (WorkforceLoad);
+  rpc Assign(WorkforceAssignment) returns (WorkforceResult);
+}
+message WorkforceEmpty {}
+message WorkforceScope {
+  int64 account_id=1;
+  string installation_id=2;
+  string integration_id=3;
+  int64 generation=4;
+  int64 authorization_sequence=5;
+  string product=6;
+  string owner_id=7;
+}
+message WorkforceActor {
+  WorkforceScope scope=1;
+  int64 user_id=2;
+  string ticket=3;
+  string action=4;
+}
+message WorkforceCommand {
+  WorkforceActor actor=1;
+  string id=2;
+  int64 version=3;
+  bytes config_json=4;
+}
+message WorkforceRevision { int64 version=1; }
+message WorkforceView {
+  int64 version=1;
+  bool is_admin=2;
+  bool can_manage=3;
+  string mode=4;
+  string date=5;
+  string time=6;
+  string timezone=7;
+  bytes config_json=8;
+  bytes draft_json=9;
+  bytes dashboard_json=10;
+  bool schedule_available=11;
+  map<int64,bool> availability=12;
+}
+message WorkforceReferences {
+  string mode=1;
+  string timezone=2;
+  repeated WorkforceUser users=3;
+  repeated WorkforcePipeline pipelines=4;
+}
+message WorkforceUser { int64 id=1; string name=2; string role=3; int64 group_id=4; }
+message WorkforcePipeline { int64 id=1; string name=2; repeated WorkforceStatus stages=3; }
+message WorkforceStatus { int64 id=1; string name=2; }
+message WorkforceDelivery {
+  WorkforceScope scope=1;
+  string id=2;
+  string kind=3;
+  int64 lead_id=4;
+  int64 old_status_id=5;
+  int64 status_id=6;
+  int64 pipeline_id=7;
+  int64 responsible_user_id=8;
+  int64 occurred_at_us=9;
+  int64 received_at_us=10;
+}
+message WorkforceQuery { WorkforceScope scope=1; int64 lead_id=2; }
+message WorkforceStage { WorkforceScope scope=1; int64 pipeline_id=2; int64 status_id=3; }
+message WorkforceLoad { map<int64,int64> counts=1; }
+message WorkforceLead {
+  int64 id=1;
+  int64 pipeline_id=2;
+  int64 status_id=3;
+  int64 responsible_user_id=4;
+  int64 updated_at=5;
+  bool absent=6;
+}
+message WorkforceAssignment {
+  WorkforceScope scope=1;
+  string id=2;
+  WorkforceLead expected=3;
+  int64 target_user_id=4;
+  int64 valid_until_us=5;
+}
+message WorkforceResult { string state=1; WorkforceLead lead=2; }

@@ -60,6 +60,9 @@ func (r *Registry) Register(code string, port any, placement Placement, ready fu
 		return fmt.Errorf("component %s has a nil port", code)
 	}
 	switch code {
+	case Workforce:
+		p, ok := port.(serviceapi.Workforce)
+		valid = ok && p != nil
 	case Activity:
 		p, ok := port.(serviceapi.Activity)
 		valid = ok && p != nil
@@ -126,4 +129,9 @@ func (r *Registry) Ready(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+func (r *Registry) Workforce() serviceapi.Workforce {
+	p, _ := r.bindings[Workforce].port.(serviceapi.Workforce)
+	return p
 }

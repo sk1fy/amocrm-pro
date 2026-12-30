@@ -1,6 +1,9 @@
 # Виджет распределения: локальная реализация РС-08
 
-Виджет `rkrs_lead_distribution` использует общий модуль TeamOS. Браузер обращается
+Для новых независимых виджетов используйте [руководство Workforce](workforce.md).
+Перед переключением действующего аккаунта проверьте [порядок передачи права записи](workforce-core.md).
+
+Описанная ниже версия `rkrs_lead_distribution` использует общий модуль TeamOS. Браузер обращается
 к Core через штатный amoCRM SDK `$authorizedAjax` (заголовок `X-Auth-Token`),
 не хранит JWT/OAuth/межсервисные ключи и не назначает ответственного самостоятельно.
 Контракт: [`api/distribution-widget-openapi.yaml`](../../api/distribution-widget-openapi.yaml).

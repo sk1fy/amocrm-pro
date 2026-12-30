@@ -33,6 +33,9 @@ const MaxConcurrent = 32
 const RPCTimeout = 10 * time.Second
 
 func rpcCallTimeout(method string) time.Duration {
+	if strings.HasPrefix(method, "/amocrm.services.v1.Workforce") {
+		return 18 * time.Second
+	}
 	switch method {
 	case pb.Activity_ViewActivityRatings_FullMethodName:
 		return serviceapi.ActivityRatingTimeout
@@ -53,6 +56,8 @@ func rpcRequestTimeout(method string, request any) time.Duration {
 }
 
 type Endpoints struct {
+	Workforce                   serviceapi.Workforce
+	WorkforceGateway            serviceapi.WorkforceGateway
 	BootstrapAccount            serviceapi.CoreBootstrap
 	PlatformInstallations       serviceapi.CoreInstallations
 	PlatformAccountDirectory    serviceapi.CoreAccountDirectory
@@ -142,6 +147,12 @@ func NewServer(config *tls.Config, endpoints *Endpoints) *grpc.Server {
 	if endpoints.CRMEvents != nil {
 		pb.RegisterCRMEventsServer(server, &eventsServer{impl: endpoints.CRMEvents})
 	}
+	if endpoints.Workforce != nil {
+		pb.RegisterWorkforceServer(server, &workforceServer{app: endpoints.Workforce})
+	}
+	if endpoints.WorkforceGateway != nil {
+		pb.RegisterWorkforceGatewayServer(server, &workforceServer{gateway: endpoints.WorkforceGateway})
+	}
 	grpc_health_v1.RegisterHealthServer(server, &readinessServer{ready: endpoints.Ready})
 	return server
 }
@@ -169,7 +180,7 @@ func peerIdentity(ctx context.Context) string {
 	return identity
 }
 func knownIdentity(s string) bool {
-	return s == serviceapi.CoreService || s == serviceapi.ActivityService || s == serviceapi.EventsService || s == serviceapi.GatewayService
+	return s == serviceapi.WorkforceService || s == serviceapi.CoreService || s == serviceapi.ActivityService || s == serviceapi.EventsService || s == serviceapi.GatewayService
 }
 func allowedCaller(method, caller string) bool {
 	if !knownIdentity(caller) {
@@ -178,6 +189,14 @@ func allowedCaller(method, caller string) bool {
 	switch {
 	case strings.HasPrefix(method, "/grpc.health.v1.Health/"):
 		return true
+	case method == pb.Workforce_Bootstrap_FullMethodName, method == pb.Workforce_References_FullMethodName, method == pb.Workforce_Save_FullMethodName:
+		return caller == serviceapi.CoreService
+	case method == pb.Workforce_Ingest_FullMethodName:
+		return caller == serviceapi.GatewayService
+	case method == pb.WorkforceGateway_Directory_FullMethodName, method == pb.WorkforceGateway_Check_FullMethodName, method == pb.WorkforceGateway_Refresh_FullMethodName, method == pb.WorkforceGateway_Observe_FullMethodName, method == pb.WorkforceGateway_Assign_FullMethodName, method == pb.WorkforceGateway_StageLoad_FullMethodName:
+		return caller == serviceapi.WorkforceService
+	case caller == serviceapi.WorkforceService:
+		return false
 	case strings.HasPrefix(method, "/amocrm.services.v1.CoreBootstrap/"):
 		return caller == serviceapi.CoreService
 	case strings.HasPrefix(method, "/amocrm.services.v1.Policy/"):
@@ -224,6 +243,8 @@ func TLSFromFiles(caFile, certFile, keyFile, serverName string, server bool) (*t
 }
 
 type Clients struct {
+	Workforce        serviceapi.Workforce
+	WorkforceGateway serviceapi.WorkforceGateway
 	BootstrapAccount serviceapi.CoreBootstrap
 	Policy           serviceapi.Policy
 	Gateway          serviceapi.Gateway
@@ -263,7 +284,8 @@ func clientOptions(config *tls.Config) []grpc.DialOption {
 	})}
 }
 func clientsFor(conn *grpc.ClientConn) *Clients {
-	return &Clients{BootstrapAccount: bootstrapClient{pb.NewCoreBootstrapClient(conn)}, Policy: policyClient{pb.NewPolicyClient(conn)}, Gateway: gatewayClient{pb.NewGatewayClient(conn)}, Activity: activityClient{pb.NewActivityClient(conn)}, CRMEvents: eventsClient{pb.NewCRMEventsClient(conn)}, conn: conn}
+	wf := workforceClient{pb.NewWorkforceClient(conn), pb.NewWorkforceGatewayClient(conn)}
+	return &Clients{Workforce: wf, WorkforceGateway: wf, BootstrapAccount: bootstrapClient{pb.NewCoreBootstrapClient(conn)}, Policy: policyClient{pb.NewPolicyClient(conn)}, Gateway: gatewayClient{pb.NewGatewayClient(conn)}, Activity: activityClient{pb.NewActivityClient(conn)}, CRMEvents: eventsClient{pb.NewCRMEventsClient(conn)}, conn: conn}
 }
 func (c *Clients) Close() error { return c.conn.Close() }
 func (c *Clients) Ready(ctx context.Context) error {

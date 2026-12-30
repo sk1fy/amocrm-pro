@@ -13,6 +13,9 @@ import (
 )
 
 const (
+	WorkSchedule     = "workforce-schedule"
+	WorkDistribution = "workforce-distribution"
+	Workforce        = "workforce"
 	TaskControl      = "task-control"
 	LeadStatus       = "lead-status"
 	LeadDistribution = "lead-distribution"
@@ -23,7 +26,7 @@ const (
 var ErrNotEnabled = errors.New("service is not enabled")
 
 func Known(code string) bool {
-	return code == LeadStatus || code == Activity || code == LeadDistribution || code == TaskControl
+	return code == WorkSchedule || code == WorkDistribution || code == LeadStatus || code == Activity || code == LeadDistribution || code == TaskControl
 }
 
 // JobService deliberately rejects unknown jobs. Infrastructure ping needs no

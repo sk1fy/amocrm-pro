@@ -1,0 +1,46 @@
+{
+  "version": 4,
+  "config": {
+    "people": [
+      {
+        "amoUserId": 12111112,
+        "name": "Ольга Ким",
+        "role": "employee",
+        "position": "",
+        "phone": "",
+        "calendar": true,
+        "fired": false,
+        "template": 0,
+        "personal": {
+          "name": "Пятидневка",
+          "cycle": false,
+          "days": [
+            0,
+            1,
+            2,
+            3,
+            4
+          ],
+          "a": "09:00",
+          "b": "18:00",
+          "anchor": "2026-12-24",
+          "on": 2,
+          "off": 2,
+          "uniform": true,
+          "byDay": {}
+        },
+        "exceptions": {
+          "2026-12-24": {
+            "type": "off"
+          }
+        }
+      }
+    ],
+    "templates": [],
+    "preferences": {
+      "view": "month",
+      "compact": false
+    },
+    "installed": false
+  }
+}

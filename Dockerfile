@@ -216,6 +216,17 @@ FROM worker AS worker-stand
 COPY --from=worker-stand-build --chown=app:app /out/stand/worker /usr/local/bin/amocrm-worker
 COPY --from=worker-stand-build --chown=app:app /out/stand/test-disconnect /usr/local/bin/test-disconnect
 
+FROM source AS workforce-build
+ARG BUILD_REVISION=unknown
+RUN go build -trimpath -ldflags="-s -w -X github.com/sk1fy/amocrm-pro/internal/buildinfo.Revision=${BUILD_REVISION}" -o /out/workforce ./cmd/workforce
+
+FROM runtime AS workforce
+COPY --from=workforce-build --chown=app:app /out/workforce /usr/local/bin/workforce
+EXPOSE 9093 8093
+HEALTHCHECK --interval=5s --timeout=3s --start-period=5s --retries=6 \
+    CMD wget -q -O /dev/null http://127.0.0.1:8093/ready || exit 1
+ENTRYPOINT ["/usr/local/bin/workforce"]
+
 FROM test-base AS test
 
 RUN files="$(gofmt -l .)"; \

@@ -1,0 +1,556 @@
+openapi: 3.1.0
+info:
+  title: Core Workforce widget API
+  version: 1.0.0
+  description: |
+    Two independent installations use separate configurations and versions.
+    Call each endpoint via amoCRM $authorizedAjax with a fresh disposable JWT.
+    Core derives the account, installation, product and actor from the verified session.
+    Times use the account's IANA zone. Successful responses use Cache-Control no-store.
+    Each write accepts up to 1 MiB of configuration and 256 further bytes for the envelope.
+    Schedule requires a current amoCRM administrator. Distribution permits administrators
+    and curators for their own department's delegated groups.
+    For bootstrap 403 with error.code activation_required, follow the installation-specific
+    GET/POST /api/v1/widget/activation flow in platform-v1-openapi.yaml. Check activation
+    status first. Require explicit consent before submitting a contact. Retry bootstrap once
+    after confirmation. Other permission denials do not trigger activation.
+servers:
+  - url: /
+security:
+  - widgetToken: []
+paths:
+  /api/v1/widget/workforce/schedule/bootstrap:
+    get:
+      operationId: workforceScheduleBootstrap
+      summary: Read published shifts, settings and any shared draft.
+      responses:
+        '200': {$ref: '#/components/responses/ScheduleView'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '422': {$ref: '#/components/responses/InvalidConfiguration'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /api/v1/widget/workforce/schedule/users:
+    get:
+      operationId: workforceScheduleUsers
+      summary: List active amoCRM users for the schedule editor.
+      responses:
+        '200': {$ref: '#/components/responses/Users'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '422': {$ref: '#/components/responses/InvalidConfiguration'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /api/v1/widget/workforce/schedule/config:
+    post:
+      operationId: workforceScheduleConfig
+      summary: Publish the full schedule configuration and clear the draft.
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ScheduleCommand'}
+      responses:
+        '200': {$ref: '#/components/responses/Saved'}
+        '400': {$ref: '#/components/responses/InvalidBody'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '422': {$ref: '#/components/responses/InvalidConfiguration'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /api/v1/widget/workforce/schedule/draft:
+    post:
+      operationId: workforceScheduleDraft
+      summary: Replace the unpublished draft without changing availability.
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ScheduleCommand'}
+      responses:
+        '200': {$ref: '#/components/responses/Saved'}
+        '400': {$ref: '#/components/responses/InvalidBody'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '422': {$ref: '#/components/responses/InvalidConfiguration'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /api/v1/widget/workforce/schedule/publish:
+    post:
+      operationId: workforceSchedulePublish
+      summary: Publish the submitted schedule and clear the draft.
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ScheduleCommand'}
+      responses:
+        '200': {$ref: '#/components/responses/Saved'}
+        '400': {$ref: '#/components/responses/InvalidBody'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '422': {$ref: '#/components/responses/InvalidConfiguration'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /api/v1/widget/workforce/distribution/bootstrap:
+    get:
+      operationId: workforceDistributionBootstrap
+      summary: Read visible rules, dashboard snapshots and current shift availability.
+      responses:
+        '200': {$ref: '#/components/responses/DistributionView'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '422': {$ref: '#/components/responses/InvalidConfiguration'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /api/v1/widget/workforce/distribution/users:
+    get:
+      operationId: workforceDistributionUsers
+      summary: List active users. Curators receive only their own department.
+      responses:
+        '200': {$ref: '#/components/responses/Users'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '422': {$ref: '#/components/responses/InvalidConfiguration'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /api/v1/widget/workforce/distribution/pipelines:
+    get:
+      operationId: workforceDistributionPipelines
+      summary: List available pipelines with their stages as an administrator.
+      responses:
+        '200': {$ref: '#/components/responses/Pipelines'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '422': {$ref: '#/components/responses/InvalidConfiguration'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /api/v1/widget/workforce/distribution/references:
+    get:
+      operationId: workforceDistributionReferences
+      summary: Read administrator user and pipeline lists in a single request.
+      responses:
+        '200': {$ref: '#/components/responses/References'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '422': {$ref: '#/components/responses/InvalidConfiguration'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /api/v1/widget/workforce/distribution/config:
+    post:
+      operationId: workforceDistributionConfig
+      summary: Save visible rules. Curators must preserve group identity, routes, manager IDs and preferences.
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DistributionCommand'}
+      responses:
+        '200': {$ref: '#/components/responses/Saved'}
+        '400': {$ref: '#/components/responses/InvalidBody'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '422': {$ref: '#/components/responses/InvalidConfiguration'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+components:
+  securitySchemes:
+    widgetToken: {type: apiKey, in: header, name: X-Auth-Token}
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: |
+        Send exactly one nonzero UUID per logical command. Reuse it only with the original
+        action, actor, version and unchanged configuration when retrying that command.
+      schema: {type: string, format: uuid}
+  responses:
+    ScheduleView:
+      description: Current schedule revision.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ScheduleView'}
+    DistributionView:
+      description: Current distribution revision filtered by actor.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/DistributionView'}
+    Users:
+      description: Active users visible to the caller.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Users'}
+    Pipelines:
+      description: Available pipeline and stage pairs.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Pipelines'}
+    References:
+      description: Combined directory with account mode and timezone.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/References'}
+    Saved:
+      description: New revision or the original revision on an identical replay.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Saved'}
+    InvalidBody:
+      description: Malformed or oversized body, missing version or invalid idempotency header.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    Forbidden:
+      description: Activation required, wrong installation, product or user permissions.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    Conflict:
+      description: Stale version, reused key with different input or unavailable schedule link. Reload before editing.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    InvalidConfiguration:
+      description: Invalid configuration, directory references or timezone.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    Unavailable:
+      description: Workforce temporarily unavailable.
+      headers:
+        Retry-After: {schema: {type: integer, minimum: 1}}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    Unauthorized:
+      description: Invalid, missing, expired or already used disposable token.
+    RateLimited:
+      description: Request quota exceeded.
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, request_id, retryable]
+          properties:
+            code: {type: string}
+            message: {type: string}
+            request_id: {type: string, format: uuid}
+            retryable: {type: boolean}
+            retry_after_seconds: {type: integer, minimum: 1}
+    ID: {type: integer, format: int64, minimum: 1}
+    Revision: {type: integer, format: int64, minimum: 0}
+    Saved:
+      type: object
+      required: [version]
+      properties:
+        version: {$ref: '#/components/schemas/Revision'}
+    ScheduleCommand:
+      type: object
+      required: [version, config]
+      additionalProperties: false
+      properties:
+        version: {$ref: '#/components/schemas/Revision'}
+        config: {$ref: '#/components/schemas/Schedule'}
+    DistributionCommand:
+      type: object
+      required: [version, config]
+      additionalProperties: false
+      properties:
+        version: {$ref: '#/components/schemas/Revision'}
+        config: {$ref: '#/components/schemas/Distribution'}
+    Mode:
+      type: string
+      enum: ['off', shadow, active]
+      description: Only active mode permits CRM assignment. Groups also need their own active flag.
+    Clock:
+      type: string
+      pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'
+      example: '09:00'
+    Weekdays:
+      type: array
+      uniqueItems: true
+      description: Monday is zero and Sunday is six.
+      items: {type: integer, minimum: 0, maximum: 6}
+    CommonView:
+      type: object
+      required: [version, mode, can_manage, is_admin, date, time, timezone, schedule_available, availability]
+      properties:
+        version: {$ref: '#/components/schemas/Revision'}
+        mode: {$ref: '#/components/schemas/Mode'}
+        can_manage: {type: boolean}
+        is_admin: {type: boolean}
+        date: {type: string, format: date}
+        time: {$ref: '#/components/schemas/Clock'}
+        timezone: {type: string, example: Europe/Moscow}
+        schedule_available:
+          type: boolean
+          description: Distribution can currently consult this account's published shifts.
+        availability:
+          type: object
+          description: Current availability keyed by amoCRM user ID for visible participants.
+          additionalProperties: {type: boolean}
+    ScheduleView:
+      allOf:
+        - {$ref: '#/components/schemas/CommonView'}
+        - type: object
+          required: [config]
+          properties:
+            config: {$ref: '#/components/schemas/Schedule'}
+            draft: {$ref: '#/components/schemas/Schedule'}
+    DistributionView:
+      allOf:
+        - {$ref: '#/components/schemas/CommonView'}
+        - type: object
+          required: [config, dashboard]
+          properties:
+            config: {$ref: '#/components/schemas/Distribution'}
+            dashboard:
+              type: object
+              description: Snapshots keyed by distribution group ID.
+              additionalProperties: {$ref: '#/components/schemas/Dashboard'}
+    User:
+      type: object
+      required: [id, name, role]
+      properties:
+        id: {$ref: '#/components/schemas/ID'}
+        name: {type: string}
+        role: {type: string, enum: [admin, employee]}
+        groupId: {$ref: '#/components/schemas/ID'}
+    Users:
+      type: object
+      required: [users]
+      properties:
+        users:
+          type: array
+          items: {$ref: '#/components/schemas/User'}
+    Stage:
+      type: object
+      required: [id, name]
+      properties:
+        id: {$ref: '#/components/schemas/ID'}
+        name: {type: string}
+    Pipelines:
+      type: object
+      required: [pipelines]
+      properties:
+        pipelines:
+          type: [array, 'null']
+          items:
+            type: object
+            required: [id, name, stages]
+            properties:
+              id: {$ref: '#/components/schemas/ID'}
+              name: {type: string}
+              stages:
+                type: [array, 'null']
+                items: {$ref: '#/components/schemas/Stage'}
+    References:
+      allOf:
+        - {$ref: '#/components/schemas/Users'}
+        - type: object
+          required: [mode, timezone]
+          properties:
+            mode: {$ref: '#/components/schemas/Mode'}
+            timezone: {type: string}
+            pipelines: {$ref: '#/components/schemas/Pipelines/properties/pipelines'}
+    Hours:
+      type: object
+      required: [a, b]
+      properties:
+        a: {$ref: '#/components/schemas/Clock'}
+        b: {$ref: '#/components/schemas/Clock'}
+    Template:
+      description: |
+        Weekly shifts use days and optional per-weekday hours. Cycles start at anchor
+        with on working days and off days of rest, both between 1 and 31.
+        A start later than the end defines an overnight shift.
+      allOf:
+        - {$ref: '#/components/schemas/Hours'}
+        - type: object
+          properties:
+            name: {type: string}
+            days: {$ref: '#/components/schemas/Weekdays'}
+            cycle: {type: boolean}
+            anchor: {type: string}
+            'on': {type: integer}
+            'off': {type: integer}
+            uniform: {type: boolean}
+            byDay:
+              type: [object, 'null']
+              additionalProperties: {$ref: '#/components/schemas/Hours'}
+    Shift:
+      type: object
+      additionalProperties: false
+      required: [type]
+      description: Work exceptions require a and b. Other types may carry empty times.
+      properties:
+        type: {type: string, enum: [work, 'off', vac, sick, trip]}
+        a: {type: string}
+        b: {type: string}
+    Employee:
+      type: object
+      additionalProperties: false
+      required: [amoUserId]
+      properties:
+        amoUserId: {$ref: '#/components/schemas/ID'}
+        name: {type: string}
+        role: {type: string}
+        position: {type: string}
+        phone: {type: string}
+        calendar: {type: boolean}
+        fired: {type: boolean}
+        template: {type: integer, minimum: 0, description: Zero-based template index when personal is absent.}
+        personal: {$ref: '#/components/schemas/Template'}
+        exceptions:
+          type: object
+          description: Overrides keyed by local YYYY-MM-DD.
+          maxProperties: 3660
+          additionalProperties: {$ref: '#/components/schemas/Shift'}
+    Schedule:
+      type: object
+      additionalProperties: false
+      required: [people, templates, preferences]
+      properties:
+        installed:
+          type: boolean
+          default: false
+          description: Explicitly share published shift availability with distribution.
+        people:
+          type: array
+          maxItems: 1000
+          items: {$ref: '#/components/schemas/Employee'}
+        templates:
+          type: array
+          maxItems: 200
+          items: {$ref: '#/components/schemas/Template'}
+        preferences:
+          type: object
+          additionalProperties: false
+          required: [view]
+          properties:
+            view: {type: string, enum: [month, week]}
+            compact: {type: boolean}
+    Member:
+      type: object
+      additionalProperties: false
+      required: [max, limit, period]
+      properties:
+        name: {type: string}
+        enabled: {type: boolean}
+        max: {type: integer, minimum: 1, maximum: 999}
+        limit: {type: integer, minimum: 1, maximum: 999}
+        period: {type: string, enum: [day, week, month]}
+    Order: {type: string, enum: [old, new]}
+    Group:
+      type: object
+      additionalProperties: false
+      required: [id, groupName, pipelineId, stageId, group, members, order]
+      description: Only one active group can claim a pipeline and stage pair.
+      properties:
+        id: {type: integer, minimum: 1, maximum: 9007199254740991}
+        groupName: {type: string, minLength: 1}
+        pipelineId: {$ref: '#/components/schemas/ID'}
+        stageId: {$ref: '#/components/schemas/ID'}
+        pipeline: {type: string}
+        stageName: {type: string}
+        group:
+          type: array
+          description: Round-robin order by amoCRM user ID.
+          minItems: 1
+          maxItems: 250
+          uniqueItems: true
+          items: {$ref: '#/components/schemas/ID'}
+        managerIds:
+          type: array
+          maxItems: 50
+          items: {$ref: '#/components/schemas/ID'}
+        members:
+          type: object
+          description: One limit record per participant keyed by user ID.
+          additionalProperties: {$ref: '#/components/schemas/Member'}
+        active: {type: boolean, default: false}
+        linked: {type: boolean, default: false, description: Require a current published shift.}
+        keepCurrent: {type: boolean, default: false}
+        hours: {type: boolean, description: Apply group hours within a single local day.}
+        a: {type: string}
+        b: {type: string}
+        days: {$ref: '#/components/schemas/Weekdays'}
+        order: {$ref: '#/components/schemas/Order'}
+        plans:
+          type: [object, 'null']
+          description: Daily limits keyed by local YYYY-MM-DD then user ID.
+          maxProperties: 730
+          additionalProperties:
+            type: object
+            additionalProperties: {type: integer, minimum: 0, maximum: 999}
+    Distribution:
+      type: object
+      additionalProperties: false
+      required: [groups, preferences]
+      properties:
+        groups:
+          type: array
+          maxItems: 40
+          items: {$ref: '#/components/schemas/Group'}
+        preferences:
+          type: object
+          additionalProperties: false
+          required: [order]
+          properties:
+            order: {$ref: '#/components/schemas/Order'}
+            linked: {type: boolean, default: false}
+    Stats:
+      type: object
+      required: [day, week, month, stage]
+      description: Periods count successful assignments. Stage measures CRM load independently.
+      properties:
+        day: {type: integer, minimum: 0}
+        week: {type: integer, minimum: 0}
+        month: {type: integer, minimum: 0}
+        stage: {type: integer, minimum: 0}
+    Record:
+      type: object
+      required: [lead, id, date, time, kind]
+      properties:
+        lead: {$ref: '#/components/schemas/ID'}
+        id: {type: integer, format: int64, minimum: 0, description: User ID or zero when unknown.}
+        date: {type: string, format: date}
+        time: {$ref: '#/components/schemas/Clock'}
+        kind:
+          type: string
+          enum: [waiting, confirming, assigned, observed_target, kept, conflict, left, rejected, unconfirmed, shadow]
+    Dashboard:
+      type: object
+      required: [cursor, waiting, queue, history, stats]
+      properties:
+        cursor: {type: integer, minimum: 0}
+        waiting: {type: integer, minimum: 0, description: Full number of unfinished entries.}
+        queue:
+          type: [array, 'null']
+          maxItems: 200
+          items: {$ref: '#/components/schemas/Record'}
+        history:
+          type: [array, 'null']
+          maxItems: 200
+          items: {$ref: '#/components/schemas/Record'}
+        stats:
+          type: [object, 'null']
+          description: Counts keyed by user ID, independent of record display limits.
+          additionalProperties: {$ref: '#/components/schemas/Stats'}
+        stageAsOf: {type: string, format: date-time}

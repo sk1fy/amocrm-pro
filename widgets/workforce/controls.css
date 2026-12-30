@@ -1,0 +1,417 @@
+/* Shared controls in both the workspace and the top-layer dialogs. */
+.select-box {
+  display: inline-grid;
+  min-width: 0;
+  max-width: 100%;
+  position: relative;
+  align-items: center;
+  vertical-align: middle;
+  grid-template-columns: minmax(0, 1fr);
+}
+.select-box::after {
+  content: '';
+  position: absolute;
+  right: 15px;
+  width: 7px;
+  height: 7px;
+  pointer-events: none;
+  color: #64748b;
+  border: solid currentColor;
+  border-width: 0 1.75px 1.75px 0;
+  transform: translateY(-2px) rotate(45deg);
+}
+.select-box:focus-within::after {
+  color: #237873;
+}
+.field,
+.grid > *,
+.mlimits .field {
+  min-width: 0;
+}
+.field > .select-box {
+  width: 100%;
+}
+:is(#root, #modal) .select-box > select {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  height: 40px;
+  min-height: 40px;
+  margin: 0;
+  padding: 0 37px 0 13px;
+  border: 1px solid #d8e1e9;
+  border-radius: 10px;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.4;
+  background: #fff;
+  text-overflow: ellipsis;
+  color: #273a50;
+  transition:
+    border-color 0.15s,
+    box-shadow 0.15s;
+}
+:is(#root, #modal) .select-box > select:hover {
+  border-color: #80b5ae;
+}
+:is(#root, #modal) .select-box > select:focus {
+  outline: none;
+  border-color: #2c746f;
+  box-shadow: 0 0 0 3px #2c746f1a;
+}
+:is(#root, #modal) .select-box > select:disabled {
+  color: #7c8b9a;
+  cursor: default;
+  background: #f8fafc;
+}
+.field > input:not([type='checkbox']),
+.search input {
+  height: 40px;
+  min-height: 40px;
+}
+.gnav .select-box {
+  max-width: min(360px, 96%);
+  min-width: min(175px, 96%);
+}
+.preferences .switchline .select-box {
+  max-width: 100%;
+}
+.preferences .switchline:has(.select-box) {
+  flex-wrap: wrap;
+}
+.dialog-message {
+  font-size: 13px;
+}
+@container (max-width:620px) {
+  #modal .mlimits {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(106px, 1.2fr);
+  }
+  #modal .mlimits .select-box select {
+    font-size: 13px;
+    padding-left: 8px;
+    padding-right: 26px;
+  }
+  #modal .mlimits .select-box::after {
+    right: 10px;
+  }
+}
+@media (forced-colors: active) {
+  :is(#root, #modal) .select-box > select {
+    appearance: auto;
+  }
+  .select-box::after {
+    display: none;
+  }
+}
+button.primary.create-action {
+  background: #237873;
+  border-color: #237873;
+  color: white;
+  box-shadow: 0 2px 4px #195a5521;
+  border-radius: 10px;
+  height: 40px;
+  padding: 0 16px;
+  font-weight: 600;
+}
+button.primary.create-action:hover {
+  background: #1d645f;
+  border-color: #1d645f;
+}
+button.primary.create-action:active {
+  background: #154e4a;
+}
+button.primary.create-action:focus-visible {
+  outline-color: #57b1aa;
+}
+dialog#modal.desk {
+  inset: 0;
+  margin: auto;
+  min-height: 0;
+  height: fit-content;
+  max-height: min(94dvh, calc(100dvh - 32px));
+  overflow: hidden;
+}
+#modal.desk[open] {
+  display: flex;
+  flex-direction: column;
+}
+#modal.desk .deskbody {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+#modal.desk .deskfoot {
+  margin-top: auto;
+  flex: 0 0 auto;
+}
+#modal.desk .deskhead .person,
+#modal.desk .pickrow .person,
+#modal.desk .mem .person {
+  margin: 0;
+}
+#modal.desk .deskhead {
+  min-height: 66px;
+}
+#modal.desk .ptabs {
+  flex: 0 0 auto;
+}
+#modal.desk .deskhead h2 {
+  font-size: 19px;
+  line-height: 1.3;
+}
+#modal .deskfoot small {
+  line-height: 1.4;
+}
+#modal.employee .deskbody section:first-child .field {
+  margin-bottom: 7px;
+}
+#modal.employee .deskbody section > small {
+  display: block;
+  line-height: 1.5;
+}
+#modal.employee .deskbody .switchline .toggle {
+  align-self: center;
+}
+#modal.employee .mut {
+  line-height: 1.5;
+}
+#modal.employee .deskbody input[readonly] {
+  background: #f8fafc;
+  color: #475569;
+}
+#modal .pickrow.already {
+  background: #f7f9fc;
+  color: #64748b;
+  cursor: default;
+}
+#modal.amo-picker {
+  width: min(550px, 95vw);
+}
+#modal.amo-picker .deskbody {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  scrollbar-gutter: auto;
+}
+#modal.amo-picker .pickhead,
+#modal.amo-picker .search {
+  flex: none;
+}
+#modal.amo-picker .picks {
+  overflow: auto;
+  min-height: 0;
+  max-height: min(50dvh, 460px);
+  padding: 3px;
+}
+#modal.amo-picker .pickrow .badge {
+  flex: none;
+}
+#modal.amo-picker .deskhead small {
+  margin-top: 4px;
+  display: block;
+}
+#modal.amo-picker .pickrow .person b {
+  display: block;
+}
+#modal.amo-picker .pickrow .person {
+  white-space: normal;
+}
+#modal.amo-picker .deskfoot {
+  gap: 16px;
+}
+#modal.amo-picker .search input {
+  min-height: 41px;
+}
+@media (max-height: 550px) {
+  #modal.desk .deskhead,
+  #modal.desk .deskfoot {
+    min-height: 0;
+    padding-block: 8px;
+  }
+  #modal.amo-picker .deskbody {
+    overflow: auto;
+    display: block;
+  }
+}
+.month-control {
+  display: inline-flex;
+  min-width: 0;
+}
+#root .monthlabel,
+#modal .monthlabel {
+  align-items: center;
+  display: inline-flex;
+  gap: 8px;
+  font-weight: 600;
+  color: #21394a;
+  padding: 0 12px;
+  height: 36px;
+  border-radius: 10px;
+}
+#modal .monthlabel {
+  border: 1px solid #d8e1e9;
+  background: white;
+  font-size: 14px;
+}
+.monthlabel[aria-expanded='true'],
+#modal .monthlabel[aria-expanded='true'] {
+  background: #eff6f5;
+  border-color: #79b6af;
+}
+.monthlabel svg:last-child {
+  width: 15px;
+  height: 15px;
+  color: #64748b;
+  transition: transform 0.15s;
+}
+.monthlabel[aria-expanded='true'] svg:last-child {
+  transform: rotate(180deg);
+}
+.months-panel {
+  position: fixed;
+  inset: auto;
+  width: min(324px, calc(100vw - 16px));
+  max-height: calc(100dvh - 16px);
+  padding: 12px;
+  margin: 0;
+  border: 1px solid #dbe5e9;
+  border-radius: 16px;
+  background: white;
+  color: #233549;
+  box-shadow:
+    0 14px 44px #182c4526,
+    0 1px 5px #182c450f;
+  overflow: auto;
+}
+.month-year {
+  margin-bottom: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid #edf1f5;
+}
+.month-year b {
+  font-size: 16px;
+  letter-spacing: -0.25px;
+}
+.months-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+}
+:is(#root, #modal) .months-grid button {
+  min-height: 38px;
+  border: 0;
+  border-radius: 9px;
+  background: white;
+  color: #334155;
+  font-weight: 500;
+  font-size: 14px;
+  padding: 5px;
+}
+:is(#root, #modal) .months-grid button:hover {
+  background: #edf6f5;
+  color: #205e59;
+}
+:is(#root, #modal) .months-grid button.current {
+  background: #237873;
+  color: white;
+  font-weight: 600;
+}
+:is(#root, #modal) .months-panel button:focus-visible {
+  outline: 2px solid #76bfb9;
+  outline-offset: -2px;
+}
+
+.mark.distribution {
+  background: linear-gradient(135deg, #4875df, #2744a3);
+}
+.mark.distribution svg {
+  width: 24px;
+  height: 24px;
+}
+
+/* Group editor and data from the current amoCRM account. */
+.groupEditor .catalog-status:not([hidden]) {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 11px 12px;
+  border-radius: 10px;
+  background: #f0f6fc;
+  font-size: 13px;
+  color: #36556f;
+}
+.groupEditor #routeNote:not(:empty) {
+  display: block;
+  line-height: 1.4;
+  margin-bottom: 12px;
+}
+.groupEditor #routeNote.warn {
+  color: #925107;
+  background: #fff6e6;
+  padding: 8px 11px;
+  border-radius: 9px;
+}
+.groupEditor #choices {
+  overscroll-behavior: contain;
+  margin-top: 6px;
+}
+.groupEditor #choices .pickrow {
+  gap: 10px;
+}
+.groupEditor #choices .pickrow .badge {
+  flex: none;
+}
+.groupEditor #choices .pickrow small {
+  word-break: break-word;
+}
+.groupEditor .mem .between > .row:first-child {
+  min-width: 0;
+  max-width: 100%;
+}
+.groupEditor .mem .person b {
+  overflow-wrap: anywhere;
+}
+.groupEditor .mem .person small {
+  line-height: 1.45;
+}
+.groupEditor #mcount {
+  white-space: nowrap;
+}
+.groupEditor .deskbody .mem .person > div {
+  min-width: 0;
+}
+.groupEditor .deskbody .mem .person .avatar {
+  flex: none;
+}
+.gc-route .route-source {
+  display: inline-flex;
+  align-items: center;
+  height: 19px;
+  border-radius: 5px;
+  background: #eaf2ff;
+  color: #285fae;
+  padding: 0 5px;
+  font-size: 11px;
+  line-height: 1;
+  font-weight: 600;
+  margin-right: 3px;
+  flex: none;
+}
+@container group-card (max-width:355px) {
+  .gc-route {
+    flex-wrap: wrap;
+  }
+}
+@media (max-width: 530px) {
+  .groupEditor .catalog-status {
+    flex-wrap: wrap;
+  }
+  .groupEditor #choices .pickrow .badge {
+    display: none;
+  }
+}

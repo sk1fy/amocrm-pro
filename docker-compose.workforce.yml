@@ -1,0 +1,113 @@
+# Local overlay for docker-compose.yml. Add exactly one placement file.
+# See docs/runbooks/workforce-deploy.md for the dev identities and Platform.
+x-user: &dev-user "${WORKFORCE_UID:-10001}:${WORKFORCE_GID:-10001}"
+x-worker-rpc: &worker-rpc
+  WORKFORCE_GATEWAY_ADDRESS: worker:9094
+  WORKFORCE_IDENTITY_DIR: /workforce-identity
+  PLATFORM_CORE_IDENTITY_DIR: /platform-core
+x-platform-core: &platform-core
+  type: bind
+  source: ${PLATFORM_DEV_CERTS_DIR:-./tmp/platform-certs}/core
+  target: /platform-core
+  read_only: true
+  bind: {create_host_path: false}
+
+services:
+  workforce-postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: wf_admin
+      POSTGRES_PASSWORD: wf_admin_dev
+      POSTGRES_DB: postgres
+    volumes:
+      - workforce-data:/var/lib/postgresql/data
+      - ./deploy/workforce/init.sql:/docker-entrypoint-initdb.d/10-workforce.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "wf_admin", "-d", "postgres"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    networks: [workforce-db]
+    restart: unless-stopped
+
+  migrate-workforce:
+    build:
+      context: .
+      target: migrate
+      args:
+        BUILD_REVISION: "${BUILD_REVISION:-unknown}"
+        GO_VERSION: "${GO_VERSION:-1.26.12}"
+    environment:
+      DATABASE_URL: postgres://workforce_owner:workforce_owner_dev@workforce-postgres:5432/${WORKFORCE_DB_NAME:-amocrm_workforce}?sslmode=disable
+      MIGRATIONS_DIR: /migrations/workforce
+    depends_on:
+      workforce-postgres: {condition: service_healthy}
+    networks: [workforce-db]
+
+  workforce-grants:
+    image: postgres:17-alpine
+    environment:
+      PGHOST: workforce-postgres
+      PGDATABASE: "${WORKFORCE_DB_NAME:-amocrm_workforce}"
+      PGUSER: workforce_owner
+      PGPASSWORD: workforce_owner_dev
+      PGSSLMODE: disable
+    command: ["psql", "-X", "-v", "ON_ERROR_STOP=1", "-f", "/grants.sql"]
+    volumes:
+      - ./deploy/workforce/grants.sql:/grants.sql:ro
+    depends_on:
+      migrate-workforce: {condition: service_completed_successfully}
+    networks: [workforce-db]
+
+  api:
+    user: *dev-user
+    environment:
+      <<: *worker-rpc
+      PLATFORM_ACTIVATION_ORIGIN: "${PLATFORM_ACTIVATION_ORIGIN:?set Platform mTLS origin}"
+    volumes:
+      - *platform-core
+      - type: bind
+        source: ${WORKFORCE_DEV_DIR:-./tmp/workforce}/identities/core
+        target: /workforce-identity
+        read_only: true
+        bind: {create_host_path: false}
+    networks:
+      workforce-rpc:
+
+  worker:
+    user: *dev-user
+    environment:
+      <<: *worker-rpc
+      WORKFORCE_RPC_ADDRESS: ":9094"
+      PLATFORM_DELIVERY_ORIGIN: "${PLATFORM_DELIVERY_ORIGIN:?set Platform mTLS origin}"
+      WORKFORCE_PLATFORM_ACCESS_ORIGIN: "${WORKFORCE_PLATFORM_ACCESS_ORIGIN:?set Platform HTTPS origin}"
+      CORE_PLATFORM_ACCESS_PROOF_KID: "${CORE_PLATFORM_ACCESS_PROOF_KID:-workforce-dev}"
+      CORE_PLATFORM_ACCESS_PROOF_KEY_FILE: /access-proof.key
+    volumes:
+      - *platform-core
+      - type: bind
+        source: ${WORKFORCE_DEV_DIR:-./tmp/workforce}/identities/gateway
+        target: /workforce-identity
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${WORKFORCE_DEV_DIR:-./tmp/workforce}/core/access-proof.key
+        target: /access-proof.key
+        read_only: true
+        bind: {create_host_path: false}
+    depends_on:
+      workforce-grants: {condition: service_completed_successfully}
+    networks:
+      workforce-rpc:
+
+volumes:
+  workforce-data:
+
+networks:
+  # Keep the local pilot independent of the shared Core admin bridge.
+  adminlink: !override
+    driver: bridge
+  workforce-rpc:
+    internal: true
+  workforce-db:
+    internal: true

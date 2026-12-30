@@ -4,6 +4,12 @@ Docker-first backend для интеграций и JS-виджетов amoCRM. 
 двух независимо запускаемых Go-процессов, мигратора, operator CLI и PostgreSQL. Redis в
 текущей архитектуре не используется.
 
+[Workforce](docs/runbooks/workforce.md) обслуживает два независимых виджета
+amoCRM «График работы» и «Распределение сделок». Их можно связать в настройках
+отдельных групп. Модуль работает без TeamOS, по умолчанию выключен и хранит
+данные в отдельной БД. [Сборка виджетов](widgets/workforce/README.md) и
+[запуск модуля](docs/runbooks/workforce-deploy.md).
+
 Activity v0 подключается явно, с отдельными логическими БД Activity и CRM Events,
 собственным сборщиком/очередью, durable Core outbox и защищёнными embedded/gRPC
 адаптерами. Отдельные бинарники — `cmd/activity` и `cmd/crm-events`. Инструкции:

@@ -38,6 +38,7 @@ import (
 	"github.com/sk1fy/amocrm-pro/internal/widgetcors"
 	"github.com/sk1fy/amocrm-pro/internal/widgetlimit"
 	"github.com/sk1fy/amocrm-pro/internal/widgetusage"
+	"github.com/sk1fy/amocrm-pro/internal/workforcebridge"
 	"golang.org/x/time/rate"
 )
 
@@ -97,6 +98,11 @@ func run() error {
 		return err
 	}
 	defer components.Close()
+	workforceGraph, err := componentruntime.StartWorkforce(ctx, "api", pool, nil, registry)
+	if err != nil {
+		return err
+	}
+	defer workforceGraph.Close()
 	go func() {
 		select {
 		case <-components.Failed():
@@ -340,6 +346,9 @@ func run() error {
 			next.ServeHTTP(w, r)
 		}))
 	}
+	if port := workforceGraph.Workforce(); port != nil {
+		workforcebridge.Register(router, pool, port, workRoute, widgetCORSMiddleware)
+	}
 	if proofSigner != nil {
 		registerPlatformAccessProof(router, corelifecycle.NewStore(pool), proofSigner,
 			cfg.DatabaseTimeout, workRoute, widgetCORSMiddleware)
@@ -386,6 +395,10 @@ func run() error {
 		managementRouter.Get("/components", components.Catalog)
 	}
 
+	if workforceGraph.Workforce() != nil {
+		managementRouter.Get("/components/workforce/ready", workforceGraph.Readiness)
+		managementRouter.Get("/components/workforce", workforceGraph.Catalog)
+	}
 	publicServer := httpserver.New(cfg.HTTPAddress, router)
 	managementServer := httpserver.New(cfg.ManagementHTTPAddress, managementRouter)
 	servers := []*http.Server{publicServer, managementServer}
