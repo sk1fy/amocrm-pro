@@ -11,7 +11,6 @@ import (
 
 	"github.com/google/uuid"
 	wire "github.com/sk1fy/amocrm-pro/internal/platformlifecycle"
-	"github.com/sk1fy/amocrm-pro/internal/sona"
 )
 
 const (
@@ -41,7 +40,7 @@ func PrivateTLS(certFile, keyFile, clientCAFile string) (*tls.Config, error) {
 	}, nil
 }
 
-func PrivateHandler(core, manager http.Handler, external ...http.Handler) http.Handler {
+func PrivateHandler(core, manager http.Handler) http.Handler {
 	if core == nil {
 		core = http.NotFoundHandler()
 	}
@@ -50,10 +49,6 @@ func PrivateHandler(core, manager http.Handler, external ...http.Handler) http.H
 	}
 
 	mux := http.NewServeMux()
-	if len(external) > 0 && external[0] != nil {
-		mux.Handle(sona.InternalPath, requireIdentity(coreIdentity, external[0]))
-		mux.Handle(sona.StatusPath, requireIdentity(coreIdentity, external[0]))
-	}
 	mux.Handle(wire.GuardedEventsPath, requireIdentity(coreIdentity, core))
 	mux.Handle(wire.LegacyCheckPath, requireIdentity(coreIdentity, core))
 	mux.Handle(wire.InventoryPath, requireIdentity(coreIdentity, core))

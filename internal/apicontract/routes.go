@@ -2,8 +2,6 @@ package apicontract
 
 import "net/http"
 
-const SonaEventsPath = "/api/v1/external-widgets/sona_a5x/events"
-
 type Route struct {
 	Method string
 	Path   string
@@ -18,8 +16,6 @@ var (
 	OAuthDisconnect               = Route{Method: http.MethodGet, Path: "/oauth/amocrm/disconnect"}
 	OAuthCallback                 = Route{Method: http.MethodGet, Path: "/oauth/amocrm/callback"}
 	WebhookReceive                = Route{Method: http.MethodPost, Path: "/hooks/amocrm/v1/{webhookKey}"}
-	SonaEvent                     = Route{Method: http.MethodPost, Path: SonaEventsPath}
-	SonaPreflight                 = Route{Method: http.MethodOptions, Path: SonaEventsPath}
 	DistributionBootstrap         = Route{Method: http.MethodGet, Path: "/api/v1/widget/distribution/bootstrap"}
 	DistributionPermissions       = Route{Method: http.MethodPost, Path: "/api/v1/widget/distribution/permissions"}
 	WidgetConnection              = Route{Method: http.MethodGet, Path: "/api/v1/widget/connection"}
@@ -69,8 +65,6 @@ var (
 		OAuthCallback,
 		OAuthDisconnect,
 		WebhookReceive,
-		SonaEvent,
-		SonaPreflight,
 		WidgetConnection,
 		WidgetBootstrap,
 		DistributionBootstrap,
@@ -121,8 +115,6 @@ var (
 	AdminInstallationAudit      = Route{Method: http.MethodGet, Path: "/admin/v1/installations/{id}/audit"}
 	AdminInstallationDeliveries = Route{Method: http.MethodGet, Path: "/admin/v1/installations/{id}/activity/deliveries"}
 	AdminIntegrations           = Route{Method: http.MethodGet, Path: "/admin/v1/integrations"}
-	AdminExternalWidgets        = Route{Method: http.MethodGet, Path: "/admin/v1/external-widgets"}
-	AdminAccountExternalWidgets = Route{Method: http.MethodGet, Path: "/admin/v1/accounts/{account_id}/external-widgets"}
 	AdminIntegration            = Route{Method: http.MethodGet, Path: "/admin/v1/integrations/{id}"}
 	AdminJobs                   = Route{Method: http.MethodGet, Path: "/admin/v1/jobs"}
 	AdminJobsSummary            = Route{Method: http.MethodGet, Path: "/admin/v1/jobs/summary"}
@@ -164,8 +156,6 @@ var (
 		AdminLeadStatusRules,
 		AdminLeadStatusRuns,
 		AdminIntegrations,
-		AdminExternalWidgets,
-		AdminAccountExternalWidgets,
 		AdminIntegration,
 		AdminJobs,
 		AdminJobsSummary,
