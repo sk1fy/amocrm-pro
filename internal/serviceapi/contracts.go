@@ -61,6 +61,14 @@ type Error struct {
 func (e *Error) Error() string             { return string(e.Code) + ": " + e.Message }
 func Fail(code Code, message string) error { return &Error{Code: code, Message: message} }
 func ErrorCode(err error) Code {
+	switch {
+	case errors.Is(err, ErrWorkforceDenied):
+		return PermissionDenied
+	case errors.Is(err, ErrWorkforceInvalid):
+		return InvalidArgument
+	case errors.Is(err, ErrWorkforceConflict):
+		return Conflict
+	}
 	var e *Error
 	if errors.As(err, &e) {
 		return e.Code

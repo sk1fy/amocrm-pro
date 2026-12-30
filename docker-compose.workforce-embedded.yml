@@ -1,0 +1,13 @@
+# Apply after docker-compose.workforce.yml. The only executor is worker.
+services:
+  api:
+    environment:
+      WORKFORCE_MODE: embedded
+
+  worker:
+    environment:
+      WORKFORCE_MODE: embedded
+      WORKFORCE_DATABASE_URL: postgres://workforce_runtime:workforce_runtime_dev@workforce-postgres:5432/${WORKFORCE_DB_NAME:-amocrm_workforce}?sslmode=disable
+      WORKFORCE_DB_MAX_CONNS: "${WORKFORCE_DB_MAX_CONNS:-5}"
+    networks:
+      workforce-db:

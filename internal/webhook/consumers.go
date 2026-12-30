@@ -11,6 +11,7 @@ import (
 
 const LeadStatusConsumer = "core-lead-status-v1"
 const DistributionConsumer = "core-lead-distribution-v1"
+const WorkforceConsumer = "core-workforce-v1"
 
 // ConsumerDescriptor declares dispatch ownership; inline preserves the legacy
 // synchronous route transaction, other consumers own independent durable jobs.
@@ -70,7 +71,20 @@ func (s *Store) freezeConsumers(ctx context.Context, tx pgx.Tx, d Delivery, e Ev
 	}
 	for _, m := range members {
 		descriptor, registered := s.consumers[e.EntityType+":"+e.EventType][m.ConsumerID]
-		if !registered {
+		if m.ConsumerID == WorkforceConsumer {
+			// Workforce drains its receipt queue independently of Core jobs,
+			// including deliveries parsed while the module is offline.
+			if e.EntityType != "leads" || e.EntityID == nil {
+				continue
+			}
+			switch e.EventType {
+			case "add", "update", "status", "responsible", "delete", "restore":
+			default:
+				continue
+			}
+		} else if e.EventType == "restore" && !registered {
+			continue
+		} else if !registered {
 			if m.ConsumerID == LeadStatusConsumer {
 				descriptor = ConsumerDescriptor{ID: LeadStatusConsumer, JobType: "webhook.process_event", Inline: true}
 			} else if e.EntityType == "leads" {
@@ -87,11 +101,15 @@ func (s *Store) freezeConsumers(ctx context.Context, tx pgx.Tx, d Delivery, e Ev
 		if err != nil {
 			return err
 		}
-		tag, err := tx.Exec(ctx, `INSERT INTO webhook_consumer_receipts(id,event_id,source_inbox_event_id,installation_id,consumer_id,source_fingerprint,frozen_payload) VALUES($1,$2,$2,$3,$4,$5,$6) ON CONFLICT(installation_id,consumer_id,source_fingerprint) DO NOTHING`, receipt, id, d.InstallationID, m.ConsumerID, e.DeduplicationKey, body)
+		tag, err := tx.Exec(ctx, `INSERT INTO webhook_consumer_receipts
+			(id,event_id,source_inbox_event_id,installation_id,consumer_id,source_fingerprint,frozen_payload,workforce_ready_at)
+			VALUES($1,$2,$2,$3,$4,$5,$6,CASE WHEN $4='core-workforce-v1' THEN now() END)
+			ON CONFLICT(installation_id,consumer_id,source_fingerprint) DO NOTHING`,
+			receipt, id, d.InstallationID, m.ConsumerID, e.DeduplicationKey, body)
 		if err != nil {
 			return err
 		}
-		if tag.RowsAffected() == 0 {
+		if tag.RowsAffected() == 0 || m.ConsumerID == WorkforceConsumer {
 			continue
 		}
 		if descriptor.Inline {

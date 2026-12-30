@@ -71,7 +71,15 @@ func (s *Store) SaveDeliveryAndEnqueue(
            'integrationId',b.integration_id,'accountId',b.account_id::text)))
            FROM distribution_bindings b JOIN integration_services c ON c.integration_id=b.integration_id AND c.service_code='lead-distribution' AND c.enabled
            JOIN integrations p ON p.id=b.integration_id AND p.status='active'
-           WHERE b.installation_id=installation.id AND b.state='active' AND installation.status='active'),'[]'::jsonb)
+           WHERE b.installation_id=installation.id AND b.state='active' AND installation.status='active'),'[]'::jsonb) ||
+          COALESCE((SELECT jsonb_build_array(jsonb_build_object('consumerId','core-workforce-v1','scope',
+             jsonb_build_object('OwnerID',w.owner_id,'OwnerSince',w.created_at,'AccountID',w.account_id,'InstallationID',w.installation_id,
+             'IntegrationID',w.integration_id,'Generation',w.generation,'AuthorizationSequence',w.authorization_sequence,
+             'Product','rkrs_lead_distribution')))
+           FROM workforce_owners w
+           JOIN integrations wi ON wi.id=w.integration_id AND wi.status='active'
+           JOIN integration_services wc ON wc.integration_id=wi.id AND wc.service_code='workforce-distribution' AND wc.enabled
+           WHERE w.installation_id=installation.id AND installation.status='active'),'[]'::jsonb)
 		FROM installations installation
 		WHERE installation.id = $1
 		RETURNING id`,

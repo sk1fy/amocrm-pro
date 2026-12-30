@@ -18,7 +18,7 @@ import (
 
 var eventFieldPattern = regexp.MustCompile(`^([^\[]+)\[([^\]]+)\]\[(\d+)\]\[(.+)\]$`)
 
-var scalarDeletePattern = regexp.MustCompile(`^(leads)\[(delete)\]\[(\d+)\]$`)
+var scalarLeadPattern = regexp.MustCompile(`^(leads)\[(delete|restore)\]\[(\d+)\]$`)
 
 var ErrNoEvents = errors.New("webhook payload contains no supported events")
 
@@ -32,7 +32,7 @@ const (
 )
 
 var defaultAllowedEvents = []string{
-	"add_lead", "update_lead", "status_lead", "delete_lead", "responsible_lead",
+	"add_lead", "update_lead", "status_lead", "delete_lead", "responsible_lead", "restore_lead",
 	"add_contact", "update_contact",
 }
 
@@ -100,9 +100,9 @@ func ParseAllowed(installationID uuid.UUID, raw []byte, allowedEvents []string) 
 	sawCandidate := false
 	for key, formValues := range values {
 		matches := eventFieldPattern.FindStringSubmatch(key)
-		// amoCRM deletion records can be scalar IDs rather than objects.
+		// amoCRM deletion and restoration records can be scalar IDs rather than objects.
 		if len(matches) != 5 {
-			scalar := scalarDeletePattern.FindStringSubmatch(key)
+			scalar := scalarLeadPattern.FindStringSubmatch(key)
 			if len(scalar) == 4 {
 				matches = append(scalar, "id")
 			}

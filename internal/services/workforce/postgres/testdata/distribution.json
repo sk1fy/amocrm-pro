@@ -1,0 +1,61 @@
+{
+  "version": 8,
+  "config": {
+    "groups": [
+      {
+        "id": 1,
+        "groupName": "Группа",
+        "pipelineId": 827,
+        "stageId": 945,
+        "pipeline": "Бизнес",
+        "stageName": "Новая",
+        "group": [
+          909,
+          12111112
+        ],
+        "members": {
+          "909": {
+            "name": "Павел <b>Р</b>",
+            "enabled": true,
+            "max": 2,
+            "limit": 23,
+            "period": "day"
+          },
+          "12111112": {
+            "name": "Ольга Ким",
+            "enabled": true,
+            "max": 2,
+            "limit": 8,
+            "period": "day"
+          }
+        },
+        "active": false,
+        "linked": false,
+        "managerIds": [
+          909
+        ],
+        "keepCurrent": false,
+        "hours": false,
+        "a": "09:00",
+        "b": "18:00",
+        "days": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "order": "old",
+        "plans": {
+          "2026-12-25": {
+            "12111112": 8
+          }
+        }
+      }
+    ],
+    "preferences": {
+      "order": "old",
+      "linked": false
+    }
+  }
+}

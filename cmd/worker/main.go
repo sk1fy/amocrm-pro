@@ -132,9 +132,16 @@ func run() error {
 		return err
 	}
 	defer components.Close()
+	workforceGraph, err := componentruntime.StartWorkforce(ctx, "worker", pool, amocrmAPI, registry)
+	if err != nil {
+		return err
+	}
+	defer workforceGraph.Close()
 	go func() {
 		select {
 		case <-components.Failed():
+			cancelAll()
+		case <-workforceGraph.Failed():
 			cancelAll()
 		case <-ctx.Done():
 		}
@@ -255,6 +262,10 @@ func run() error {
 	router.Use(httpmiddleware.Recover(logger))
 	router.Use(httpmiddleware.AccessLog(logger))
 	router.Get("/live", httpserver.Live)
+	if workforceGraph.Workforce() != nil {
+		router.Get("/components/workforce/ready", workforceGraph.Readiness)
+		router.Get("/components/workforce", workforceGraph.Catalog)
+	}
 	router.Get("/ready", httpserver.Ready(pool, cfg.DatabaseTimeout))
 	if componentConfig.Mode != "off" {
 		router.Get("/components", components.Catalog)
@@ -374,6 +385,8 @@ func run() error {
 	var runError error
 	select {
 	case <-signalContext.Done():
+	case <-workforceGraph.Failed():
+		runError = workforceGraph.Err()
 	case <-components.Failed():
 		runError = components.Err()
 	case runError = <-platformGatewayFailed:

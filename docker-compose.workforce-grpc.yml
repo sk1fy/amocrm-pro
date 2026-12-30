@@ -1,0 +1,46 @@
+# Apply after docker-compose.workforce.yml. Keep the same DB and network
+# names during cutover. Stop the previous executor first.
+services:
+  api:
+    environment:
+      WORKFORCE_MODE: grpc
+      WORKFORCE_ADDRESS: workforce:9093
+
+  worker:
+    environment:
+      WORKFORCE_MODE: grpc
+      WORKFORCE_ADDRESS: workforce:9093
+
+  workforce:
+    build:
+      context: .
+      target: workforce
+      args:
+        BUILD_REVISION: "${BUILD_REVISION:-unknown}"
+        GO_VERSION: "${GO_VERSION:-1.26.12}"
+    user: "${WORKFORCE_UID:-10001}:${WORKFORCE_GID:-10001}"
+    init: true
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    stop_grace_period: 20s
+    restart: unless-stopped
+    mem_limit: 256m
+    cpus: 1.0
+    environment:
+      WORKFORCE_MODE: grpc
+      WORKFORCE_IDENTITY_DIR: /workforce-identity
+      WORKFORCE_GATEWAY_ADDRESS: worker:9094
+      WORKFORCE_RPC_ADDRESS: ":9093"
+      WORKFORCE_HEALTH_ADDRESS: ":8093"
+      WORKFORCE_DATABASE_URL: postgres://workforce_runtime:workforce_runtime_dev@workforce-postgres:5432/${WORKFORCE_DB_NAME:-amocrm_workforce}?sslmode=disable
+      WORKFORCE_DB_MAX_CONNS: "${WORKFORCE_DB_MAX_CONNS:-5}"
+    volumes:
+      - type: bind
+        source: ${WORKFORCE_DEV_DIR:-./tmp/workforce}/identities/workforce
+        target: /workforce-identity
+        read_only: true
+        bind: {create_host_path: false}
+    depends_on:
+      workforce-grants: {condition: service_completed_successfully}
+      worker: {condition: service_started}
+    networks: [workforce-db, workforce-rpc]

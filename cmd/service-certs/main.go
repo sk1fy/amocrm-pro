@@ -81,7 +81,7 @@ func generate(dir string, platform bool) error {
 	if err != nil {
 		return err
 	}
-	identities := []string{"core", "gateway", "activity", "crm-events"}
+	identities := []string{"core", "gateway", "activity", "crm-events", "workforce"}
 	if platform {
 		identities = []string{"platform", "core", "manager-bff", "admin-company-directory", "platform-company-crm"}
 	}

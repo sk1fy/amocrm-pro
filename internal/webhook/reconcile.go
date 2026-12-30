@@ -101,8 +101,10 @@ func (s *ReconcileStore) loadSubscription(ctx context.Context, q subscriptionRea
 	if err := json.Unmarshal(settingsJSON, &result.Settings); err != nil {
 		return subscription{}, fmt.Errorf("decode webhook settings: %w", err)
 	}
-	var enabled bool
-	if err := q.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM integration_services c JOIN installations i ON i.integration_id=c.integration_id WHERE i.id=$1 AND c.service_code='lead-distribution' AND c.enabled AND i.status='active')`, installationID).Scan(&enabled); err != nil {
+	var enabled, workforce bool
+	if err := q.QueryRow(ctx, `SELECT count(*)>0,count(*) FILTER (WHERE c.service_code='workforce-distribution')>0
+ FROM integration_services c JOIN installations i ON i.integration_id=c.integration_id
+ WHERE i.id=$1 AND c.service_code IN ('lead-distribution','workforce-distribution') AND c.enabled AND i.status='active'`, installationID).Scan(&enabled, &workforce); err != nil {
 		return result, err
 	}
 	if enabled {
@@ -110,7 +112,11 @@ func (s *ReconcileStore) loadSubscription(ctx context.Context, q subscriptionRea
 		for _, v := range result.Settings {
 			seen[v] = true
 		}
-		for _, v := range []string{"add_lead", "update_lead", "status_lead", "responsible_lead", "delete_lead"} {
+		required := []string{"add_lead", "update_lead", "status_lead", "responsible_lead", "delete_lead"}
+		if workforce {
+			required = append(required, "restore_lead")
+		}
+		for _, v := range required {
 			if !seen[v] {
 				result.Settings = append(result.Settings, v)
 			}
